@@ -1,0 +1,51 @@
+var gr = new GlideRecord('cmdb_key_value');
+gr.addQuery('key', 'BAPID');
+gr.query();
+while (gr.next()) {
+    gs.print(gr.value + ' : ' +gr.getRowCount());
+    var ba = new GlideRecord('cmdb_ci_business_app');
+    ba.addQuery('number', gr.value);
+    ba.query();
+    while (ba.next()) {
+        var rel = new GlideRecord('cmdb_rel_ci');
+        rel.addQuery('parent', ba.sys_id);
+        rel.addQuery('type', '41008aa6ef32010098d5925495c0fb94'); // consumes::consumed By
+        rel.query();
+        while (rel.next()) {
+            var svc = new GlideRecord('cmdb_ci_service_auto');
+            svc.addQuery('sys_id', rel.child.sys_id + ''); // Application Service Number
+            svc.query();
+            while (svc.next()) {
+
+                svc.sys_class_name = 'cmdb_ci_service_by_tags';
+                svc.update();
+
+                gs.print('update service');
+            }
+       
+            gs.sleep(1000);
+
+            var svc2 = new GlideRecord('cmdb_ci_service_by_tags');
+            svc2.addQuery('number', rel.child.number);
+            svc2.query();
+            while (svc2.next()) {
+                gs.print('in second function');
+                svc2.type = '4';
+                svc2.service_family = '3bdd3c6fc3352210f928d71d05013135'; // sys id fo the tag based service family
+                svc2.update();
+            }          
+
+            gs.sleep(1000);
+
+            var svcTags = new GlideRecord('svc_by_tags_candidates');
+            svcTags.addQuery('service_name', 'STARTSWITH', ba.number);
+            svcTags.query();
+            while (svcTags.next()) {
+                gs.print('updating tag candidate');
+                svcTags.actual_service = rel.child;
+                svcTags.update();
+            }
+ 
+        }
+    }
+}
