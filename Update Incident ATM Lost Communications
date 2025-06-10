@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:28:40">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>false</action_update>
+<active>true</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition/>
+<description/>
+<execute_function>false</execute_function>
+<filter_condition table="incident">short_descriptionSTARTSWITHLost communication^ORshort_descriptionLIKELost communication^ORshort_descriptionLIKELost Communication^ORshort_descriptionLIKElost communication^assignment_group=b97ab35c0f2ceb007340807be1050e67^category=ATM^EQ<item goto="false" or="false" field="short_description" endquery="false" value="Lost communication" operator="STARTSWITH" newquery="false"/>
+<item goto="false" or="true" field="short_description" endquery="false" value="Lost communication" operator="LIKE" newquery="false"/>
+<item goto="false" or="true" field="short_description" endquery="false" value="Lost Communication" operator="LIKE" newquery="false"/>
+<item goto="false" or="true" field="short_description" endquery="false" value="lost communication" operator="LIKE" newquery="false"/>
+<item goto="false" or="false" field="assignment_group" endquery="false" value="b97ab35c0f2ceb007340807be1050e67" operator="=" newquery="false" display_table="sys_user_group" display_value="Service Center"/>
+<item goto="false" or="false" field="category" endquery="false" value="ATM" operator="=" newquery="false"/>
+<item goto="false" or="false" field="" endquery="true" value="" operator="=" newquery="false"/>
+</filter_condition>
+<is_rest>false</is_rest>
+<message/>
+<name>Update Incident  ATM Lost Communications</name>
+<order>100</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[    var v_atm = '';
+	var v_new_description = '';
+	var shortDesc = current.short_description;
+	var v_start = 0;
+	var v_end = 0;
+
+	v_start = shortDesc.indexOf('TF');
+	v_end = v_start + 8;
+	v_atm = shortDesc.substring(v_start,v_end);
+
+    var gratm = new GlideRecord('u_cmdb_ci_atm');
+    gratm.addQuery('u_atm_id', v_atm);
+    gratm.addQuery('operational_status','1');	 // Operational
+	gratm.query();
+    while(gratm.next()
+    ){
+		v_new_description = 
+		'ATM ID: ' + v_atm + '\r\n' + 
+		'Name: ' + gratm.name + '\r\n' +  
+		'Site Type: ' + gratm.u_site_type + ',        ' + 
+		'Site Name: ' + gratm.u_site_name_address2 + '\r\n' +  
+		'Address: ' + gratm.u_address + ',        ' + 
+		'City: ' + gratm.u_city + ',        ' + 
+		'State: ' + gratm.u_state + '\r\n' +  
+		'Phone: ' + gratm.u_phone + '\r\n' +  
+		'Manufacturer: ' + gratm.manufacturer.name + '\r\n' +  
+		'Model: ' + gratm.model_id.getDisplayValue() + '\r\n' +  
+		'Serial Number: ' + gratm.serial_number + '\r\n' +  
+		'MAC Address: ' + gratm.mac_address + '\r\n' +  
+		'ATM Style: ' + gratm.u_machine_style + '\r\n' +  
+		'Communication Protocol: ' + gratm.u_communication_protocol + '\r\n' +
+		current.short_description +
+		'\r\n \r\n' + 'Original email is below. \r\n \r\n';
+
+		current.description =   v_new_description + current.description;	
+		current.short_description = v_atm;
+		current.update();
+    }
+]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>M018470</sys_created_by>
+<sys_created_on>2023-07-13 21:44:42</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>4354de011bc8b950601b2f07b04bcb7f</sys_id>
+<sys_mod_count>43</sys_mod_count>
+<sys_name>Update Incident  ATM Lost Communications</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_4354de011bc8b950601b2f07b04bcb7f</sys_update_name>
+<sys_updated_by>m018470</sys_updated_by>
+<sys_updated_on>2025-03-13 16:51:04</sys_updated_on>
+<template/>
+<when>after</when>
+</sys_script>
+</unload>
