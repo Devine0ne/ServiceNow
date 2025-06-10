@@ -1,0 +1,346 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:27:16">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>true</action_update>
+<active>false</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition/>
+<description/>
+<execute_function>false</execute_function>
+<filter_condition table="incident">major_incident_stateCHANGESTOproposed^ORmajor_incident_stateCHANGESTOaccepted^EQ<item goto="false" or="false" field="major_incident_state" endquery="false" value="proposed" operator="CHANGESTO" newquery="false"/>
+<item goto="false" or="true" field="major_incident_state" endquery="false" value="accepted" operator="CHANGESTO" newquery="false"/>
+<item goto="false" or="false" field="" endquery="true" value="" operator="=" newquery="false"/>
+</filter_condition>
+<is_rest>false</is_rest>
+<message/>
+<name>Major incident assignment</name>
+<order>1050</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[var prevGroup = previous.assignment_group;
+var prevAssignee = previous.assigned_to;
+var currentTxnAssignee = current.assigned_to + "";
+var mimGroup = gs.getProperty('sn_major_inc_mgmt.major_incident_management_group');
+if (mimGroup) {
+	var onCall = (GlidePluginManager.isActive('com.snc.on_call_rotation')) ? new global.OnCallRotation() : null;
+	if (current.major_incident_state == new sn_major_inc_mgmt.MajorIncidentTriggerRules().MAJOR_INCIDENT_STATE.PROPOSED && !prevGroup) {
+		current.assignment_group = mimGroup;
+
+		//check on-call rota for mim group
+		if (onCall && groupHasRotas(mimGroup)) {
+			var escalationPlan = whoIsOnCall(mimGroup);
+			var planSize = escalationPlan.length;
+			for (var i = 0; i < planSize; i++) {
+				var contact = escalationPlan[i];
+				if (isUserActive(contact.userId)) {
+					current.assigned_to = contact.userId;
+					break;
+				}
+			}
+		}
+	} else if (current.major_incident_state == new sn_major_inc_mgmt.MajorIncidentTriggerRules().MAJOR_INCIDENT_STATE.ACCEPTED) {
+		current.assignment_group = mimGroup;
+	}
+}
+
+if (current.major_incident_state == new sn_major_inc_mgmt.MajorIncidentTriggerRules().MAJOR_INCIDENT_STATE.ACCEPTED && current.assignment_group) {
+	if (isUserBelongToGroup(gs.getUserID(), current.assignment_group))
+		current.assigned_to = gs.getUserID();
+}
+
+if (current.assigned_to && current.assignment_group && !isUserBelongToGroup(current.assigned_to, current.assignment_group)) {
+	gs.addInfoMessage(gs.getMessage("{0} is not a member of {1} group, so Assigned to field has been cleared", [current.assigned_to.getDisplayValue(), current.assignment_group.getDisplayValue()]));
+	current.assigned_to = "";
+} else if (currentTxnAssignee && current.assigned_to && current.assigned_to != currentTxnAssignee)
+	gs.addInfoMessage(gs.getMessage("Incident has been reassigned to {0} from {1} group", [current.assigned_to.getDisplayValue(), current.assignment_group.getDisplayValue()]));
+
+function groupHasRotas(group) {
+	if (group) {
+		var rota = new GlideRecord('cmn_rota');
+		rota.addActiveQuery();
+		rota.query('group', group);
+		return rota.next();
+	}
+	return false;
+}
+
+function isUserActive(userId) {
+	var gr = new GlideRecord("sys_user");
+	return gr.get(userId) && gr.active == true;
+}
+
+function whoIsOnCall(groupId) {
+	if (groupId) {
+		var escalatees = onCall.getEscalatees(groupId);
+		for (var i = 0; i < escalatees.length; i++) {
+			escalatees[i].id = escalatees[i].userId;
+		}
+		return escalatees;
+	}
+}
+
+function isUserBelongToGroup(userId, groupId) {
+    var gr = new GlideRecord('sys_user_grmember');
+    gr.addQuery('group', groupId);
+    gr.addQuery('user', userId);
+    gr.query();
+    return gr.hasNext();
+}]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2018-03-08 09:39:55</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>b8b68e5453701300d6fdddeeff7b1292</sys_id>
+<sys_mod_count>162</sys_mod_count>
+<sys_name>Major incident assignment</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy/>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sys_script_b8b68e5453701300d6fdddeeff7b1292</sys_update_name>
+<sys_updated_by>M01837W</sys_updated_by>
+<sys_updated_on>2025-05-15 14:22:13</sys_updated_on>
+<template/>
+<when>before</when>
+</sys_script>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2022-11-23 19:58:46</sys_created_on>
+<sys_id>1a6b902da21aaa00da00d8252cebc282</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_1a6b902da21aaa00da00d8252cebc282</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2022-11-23 19:58:46</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2022-11-01 11:15:03</sys_created_on>
+<sys_id>25c543232925f614997e144434d47a2d</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_25c543232925f614997e144434d47a2d</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2022-11-01 11:15:03</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>m+cGBvVWyMfGrWcBOhGQjY0+LHW9qd5JS3ON2XhQRyNuQ4qFdwxm9zfvhhfHHZ1vowOrWFgtBpnIsMpYKWDa+IaSFBsh+WBnTBN3C61o/eN5Wd9DkuLVpURXTOyiC32Zr8di2mFSSYEevwWfq8ZRPAswU2e0OXUY7CMJjwoS1LMiov/556DkM+DhpNIKS5Fupd1U4ZPW7Tep9TbY4uHwaArzIpsPU/S3ybzvPwWi8lRT/9tkXKOjuKlLw1tbfw5YmxbfhWKzQh9+D9kt1KbhsSulMa1kFNQ52/sapZohrkkG2zWOapraozJ+D3Z7So0QOjGNDzINNIP0Cjja7T0Idg==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>system</sys_created_by>
+<sys_created_on>2023-05-06 07:45:47</sys_created_on>
+<sys_id>2bfeaebac44445e4ab52c90f30296ca4</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="">1ccadd4ccfd72010ffa1acc9e4cfcd7b</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sn_kmf_record_signature_2bfeaebac44445e4ab52c90f30296ca4</sys_update_name>
+<sys_updated_by>system</sys_updated_by>
+<sys_updated_on>2023-05-06 07:45:47</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2022-08-23 20:10:41</sys_created_on>
+<sys_id>57b830c9f5b1a17d31b83de559c8d0e3</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_57b830c9f5b1a17d31b83de559c8d0e3</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2022-08-23 20:10:41</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2022-06-08 09:51:13</sys_created_on>
+<sys_id>6d1adc0cc5ae2dd6f25e077601c309b1</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_6d1adc0cc5ae2dd6f25e077601c309b1</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2022-06-08 09:51:13</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2023-01-31 18:17:24</sys_created_on>
+<sys_id>8374cf49804554dea20e180e9adbe103</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_8374cf49804554dea20e180e9adbe103</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2023-01-31 18:17:24</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2023-01-04 10:43:38</sys_created_on>
+<sys_id>bad03c6c255fa88decf35e40209eb494</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_bad03c6c255fa88decf35e40209eb494</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2023-01-04 10:43:38</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2022-10-04 14:22:44</sys_created_on>
+<sys_id>e40c94606e93f29081758bccd16a8b47</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_e40c94606e93f29081758bccd16a8b47</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2022-10-04 14:22:44</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+<sn_kmf_record_signature action="INSERT_OR_UPDATE">
+<certificate_alias display_value="code_signing_key_sandiego_publiccodesignver">1844241ec2c57afb8739f5110ca16bf3</certificate_alias>
+<document_id>b8b68e5453701300d6fdddeeff7b1292</document_id>
+<field_list>active,collection,order,sys_class_name,client_callable,condition,action_insert,rest_method_text,rest_service_text,script,when</field_list>
+<is_attachment>false</is_attachment>
+<jurisdiction_alias/>
+<purpose display_value="">wild_card_purpose</purpose>
+<signature>wYziiPheYI2k0V9o0U0bHHTtirK9Fy2OFLOHiBMbQbdDyUQzPM7TB2kkLOTIui3ilZuTyqhwP+ws3aVFg00F8gb/7EAHM1lU3n6+YN1Bmok6Mjd6Cb19YQFz86U3xQy4wpZxSk3McacEiE+jkKu0Iqbtm41clIvPxrV0x67oYECEO2AB9Yik34evBHtzFxJorPPzpTf85O1HWjpFwCjFIw8v9oilg8ghkurk0EG2UohAIVspWiU0mZtZnFGiNy/M/o14AQ8JGU7O/AuWrQ2Bh42RSlz6zmch27ZntZk/YzGnnTkS3VIbhuFe1noPTbiHs+DmvYkGUmR1nzdAF22F0w==</signature>
+<signature_algorithm>SHA512withRSA</signature_algorithm>
+<signature_timestamp/>
+<sys_class_name>sn_kmf_record_signature</sys_class_name>
+<sys_created_by>admin</sys_created_by>
+<sys_created_on>2023-02-17 14:38:00</sys_created_on>
+<sys_id>e48df0604f6939ae6d55c6e55e7dc6ee</sys_id>
+<sys_mod_count>0</sys_mod_count>
+<sys_name/>
+<sys_package display_value="Major Incident Management" source="sn_major_inc_mgmt">2efa4be5db0003004d27b31be0b8f5e9</sys_package>
+<sys_policy>protected</sys_policy>
+<sys_scope display_value="Major Incident Management">2efa4be5db0003004d27b31be0b8f5e9</sys_scope>
+<sys_update_name>sn_kmf_record_signature_e48df0604f6939ae6d55c6e55e7dc6ee</sys_update_name>
+<sys_updated_by>admin</sys_updated_by>
+<sys_updated_on>2023-02-17 14:38:00</sys_updated_on>
+<table_name>sys_script</table_name>
+<validation_params/>
+</sn_kmf_record_signature>
+</unload>
