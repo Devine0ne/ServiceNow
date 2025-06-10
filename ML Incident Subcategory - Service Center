@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:25:16">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>false</action_update>
+<active>true</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition/>
+<description>Uses Predictive Intelligence to set the predicted and confidence level fields. Assigns value if threshold is met.</description>
+<execute_function>false</execute_function>
+<filter_condition table="incident">u_predicted_subcategoryISEMPTY^contact_typeINphone,self-service^opened_byNOT LIKEIntegration^EQ<item goto="false" or="false" field="u_predicted_subcategory" endquery="false" value="" operator="ISEMPTY" newquery="false"/>
+<item goto="false" or="false" field="contact_type" endquery="false" value="phone,self-service" operator="IN" newquery="false"/>
+<item goto="false" or="false" field="opened_by" endquery="false" value="Integration" operator="NOT LIKE" newquery="false"/>
+<item goto="false" or="false" field="" endquery="true" value="" operator="=" newquery="false"/>
+</filter_condition>
+<is_rest>false</is_rest>
+<message/>
+<name>ML Incident Subcategory - Service Center</name>
+<order>1200</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[(function executeRule(current, previous /*null when async*/) {
+  // Get the active ML solution
+  var mlSolution = sn_ml.ClassificationSolutionStore.get('ml_x_boofr_global_global_incident_subcategorization_bokf');
+
+  // Get the confidence threshold from the system property, with a fallback
+  var confidenceThreshold = parseFloat(gs.getProperty('u_ml_category_confidence_threshold'));
+
+  // Configure optional parameters
+  var options = {};
+  options.top_n = 1;
+
+  try {
+    // Run prediction using the active version of the ML model
+    var results = mlSolution.getActiveVersion().predict(current, options);
+    var obj = JSON.parse(results);
+    var prediction = obj[Object.keys(obj)[0]][0];
+    var predictedValue = prediction.predictedValue;
+    var confidence = prediction.confidence;
+
+    if (predictedValue) {
+      current.u_predicted_subcategory = predictedValue;
+      current.u_predicted_subcategory_confidence = confidence;
+
+      // Set the Incident Category if confidence is high and contact type is self-service
+      if (confidence > confidenceThreshold && current.contact_type == 'self-service') {
+        current.subcategory = predictedValue;
+        current.work_notes = '**Incident Subcategory Set Automatically by Predictive Intelligence**';
+      }
+    }
+  } catch (e) {
+    gs.error('Error during ML prediction: ' + e.message);
+  }
+})(current, previous);
+]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>JKC2TD</sys_created_by>
+<sys_created_on>2025-02-19 20:53:41</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>7347818a1bf3965416f111761a4bcbb8</sys_id>
+<sys_mod_count>27</sys_mod_count>
+<sys_name>ML Incident Subcategory - Service Center</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_7347818a1bf3965416f111761a4bcbb8</sys_update_name>
+<sys_updated_by>JKC2TD</sys_updated_by>
+<sys_updated_on>2025-05-21 19:37:40</sys_updated_on>
+<template/>
+<when>before</when>
+</sys_script>
+</unload>
