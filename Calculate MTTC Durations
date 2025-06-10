@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:30:39">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>true</action_update>
+<active>true</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition>current.incident_state == IncidentState.RESOLVED  || current.incident_state == IncidentState.CLOSED</condition>
+<description/>
+<execute_function>false</execute_function>
+<filter_condition table="incident"/>
+<is_rest>false</is_rest>
+<message/>
+<name>Calculate MTTC Durations</name>
+<order>300</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[setMTTCDurations();
+
+function setMTTCDurations() {
+	current.u_mttc_start = current.work_start;
+	var v_last_comm = new GlideDateTime();
+
+	var v_mttc_found = 'N';
+
+
+var incalerttask = new GlideRecord("incident_alert_task");
+incalerttask.addQuery('comm_task_type', '68c025a41b6a69147e9e535b234bcb5d');   //task_type = Initial
+incalerttask.addQuery('comm_plan.source',current.sys_id);  
+incalerttask.query();
+while (incalerttask.next()){
+    if (incalerttask.state.getDisplayValue()  !== 'Skipped'){       
+        var commchan = new GlideRecord("comm_channel");
+        commchan.addQuery('comm_task', incalerttask.sys_id);   
+        commchan.query();
+        while (commchan.next()){
+            if (commchan.state == 'sent'){
+                v_last_comm = commchan.last_communication.getDisplayValue();
+				current.u_mttc_end = v_last_comm;
+				v_mttc_found = 'Y';
+            }
+        }
+    }
+    else if(incalerttask.state.getDisplayValue()  == 'Skipped' && v_mttc_found == 'N'){
+
+		var incalerttask2 = new GlideRecord("incident_alert_task");
+		incalerttask2.addQuery('comm_task_type', 'd4112da41b6a69147e9e535b234bcbe5');   //Resolution
+		incalerttask2.addQuery('comm_plan.source', incalerttask.comm_plan.source);
+		incalerttask2.query();
+		while (incalerttask2.next()){
+			if (incalerttask2.state.getDisplayValue()  !== 'Skipped'){      
+				var commchan2 = new GlideRecord("comm_channel");
+				commchan2.addQuery('comm_task', incalerttask2.sys_id);   
+				commchan2.query();
+				while (commchan2.next()){
+					if (commchan2.state == 'sent'){
+						v_last_comm = commchan2.last_communication.getDisplayValue();
+						current.u_mttc_end = v_last_comm;
+						v_mttc_found = 'Y';
+					}
+				}
+			}
+		}
+	}
+}
+
+
+   if (current.u_mttc_start && current.u_mttc_end){
+		var mttc_duration1 = gs.dateDiff(current.u_mttc_start.getDisplayValue(), current.u_mttc_end.getDisplayValue(), true);
+		var mttc_diffMins1 = mttc_duration1/60;
+		var mttc_diffMinsRnd1 = Math.round(mttc_diffMins1);
+		current.u_mttc_duration_minutes = mttc_diffMinsRnd1;		
+
+		var mttc_duration = gs.dateDiff(current.u_mttc_start.getDisplayValue(), current.u_mttc_end.getDisplayValue(), false);
+		current.u_major_incident_mttc_duration = mttc_duration;
+
+   }
+   else{
+		current.u_mttc_duration_minutes ='';
+		current.u_major_incident_mttc_duration = '';
+   }	
+
+}]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>M018470</sys_created_by>
+<sys_created_on>2024-12-09 19:33:44</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>ae820efe1bd65e104f7820e4604bcb86</sys_id>
+<sys_mod_count>9</sys_mod_count>
+<sys_name>Calculate MTTC Durations</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_ae820efe1bd65e104f7820e4604bcb86</sys_update_name>
+<sys_updated_by>M018470</sys_updated_by>
+<sys_updated_on>2025-01-29 15:42:08</sys_updated_on>
+<template/>
+<when>before</when>
+</sys_script>
+</unload>
