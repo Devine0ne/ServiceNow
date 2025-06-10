@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:31:46">
+<sys_script_include action="INSERT_OR_UPDATE">
+<access>package_private</access>
+<active>true</active>
+<api_name>global.CustomIncidentAJAX</api_name>
+<caller_access/>
+<client_callable>true</client_callable>
+<description/>
+<mobile_callable>false</mobile_callable>
+<name>CustomIncidentAJAX</name>
+<sandbox_callable>true</sandbox_callable>
+<script><![CDATA[var CustomIncidentAJAX = Class.create();
+CustomIncidentAJAX.prototype = Object.extendsObject(AbstractAjaxProcessor, {
+
+    getAssignmentGroupByCI: function() {
+        var ci = this.getParameter('sysparm_value');
+        var gr = new GlideRecord('cmdb_ci');
+        gr.get(ci);
+
+        if (gr.isValidRecord()) {
+            if (gr.support_group == '')
+                return gr.assignment_group;
+            else
+                return gr.support_group;
+        }
+
+        return;
+    },
+
+    // Get Assignment Group based on Service Offering
+    // Added by: Tony Devine
+    // Added: 4/9/2025
+    getAssignmentGroupBySvcOffering: function() {
+        var resp;
+        var so = this.getParameter('sysparm_value'); // service offering from incident
+        var svcOffering = new GlideRecord('service_offering');
+        svcOffering.get(so);
+
+        if (svcOffering.isValidRecord()) {
+            resp = svcOffering.support_group;
+        }
+        return resp;
+    },
+
+    // This function gets the service for the given Service Offering 
+    // Added by: Tony Devine
+    // Added: 4/7/2025
+    getService: function() {
+        var ciSvcOffering = this.getParameter('sys_id');
+        var svc = [];
+
+        // Create a GlideRecord to find Service based on Service Offering
+        var ciSvc = new GlideRecord('cmdb_rel_ci'); // 
+        ciSvc.addQuery('parent', ciSvcOffering); // Service Offering Sys ID
+        ciSvc.query();
+        while (ciSvc.next()) {
+            if (ciSvc.parent.service_classification == 'Technical Service') {
+                svc[0] = ciSvc.parent.parent + '';
+                svc[1] = ciSvc.parent.parent.name + '';
+            } else {
+                svc[0] = ciSvc.child + '';
+                svc[1] = ciSvc.child.name + '';
+            }
+        }
+
+        // Return the offerings as a JSON string
+        return svc.join('|');
+    },
+
+    // This function gets the service offerings for the given Configuration Item (CI)
+    // Added by: Tony Devine
+    // Added: 4/7/2025
+    getServiceOfferings: function(ciSysId) {
+        var offerings = []; // Create an array to hold the service offerings
+        var ciRel2;
+
+        // Create a GlideRecord to find Service Offerings based on Configuration Item
+        var ciRel = new GlideRecord('cmdb_rel_ci'); // 
+        ciRel.addQuery('child', ciSysId); // Filter by Configuration Item sys_id
+        ciRel.query();
+        while (ciRel.next()) {
+            if (ciRel.child.service_classification == 'Application Service') {
+                ciRel2 = new GlideRecord('cmdb_rel_ci');
+                ciRel2.addQuery('child', ciRel.child);
+                ciRel2.addQuery('parent.sys_class_name', 'service_offering');
+                ciRel2.query();
+                while (ciRel2.next()) {
+                    offerings.push(ciRel2.parent.sys_id.toString());
+                }
+            } else {
+                ciRel2 = new GlideRecord('cmdb_rel_ci');
+                ciRel2.addQuery('child', ciRel.parent);
+                ciRel2.addQuery('parent.sys_class_name', 'service_offering');
+                ciRel2.query();
+                while (ciRel2.next()) {
+                    offerings.push(ciRel2.parent.sys_id.toString()); // Add the application service of the service offering
+                }
+            }
+        }
+
+		if (!ciRel) {
+			offerings = '';
+		}
+
+        // Return the offerings as a JSON string
+        return offerings.toString();
+
+    },
+
+    // This function gets the configuration items for Service Offering
+    // Added by: Tony Devine
+    // Added: 4/7/2025
+    getConfigItems: function(ciSysId) {
+        var configItems = []; // Create an array to hold the configuration items
+
+        // Create a GlideRecord to find Service Offerings based on Configuration Item
+        var ciRel = new GlideRecord('cmdb_rel_ci'); // 
+        ciRel.addQuery('parent', ciSysId); // Filter by Service Offering Item sys_id
+        ciRel.query();
+        while (ciRel.next()) {
+            var ciRel2 = new GlideRecord('cmdb_rel_ci');
+            ciRel2.addQuery('parent', ciRel.child);
+            ciRel2.addQuery('type', '1a9cb166f1571100a92eb60da2bce5c5'); // Depends on or Consumes
+            // ciRel2.addQuery('type', '60bc4e22c0a8010e01f074cbe6bd73c3'); // Runs on. Uncomment if the application is added in
+            ciRel2.query();
+            while (ciRel2.next()) {
+                configItems.push(ciRel2.child.sys_id.toString());
+            }
+			// Add the parent of the Service Offering to the returned items
+			configItems.push(ciRel.child.sys_id.toString());
+        }
+
+        // Return the offerings as a JSON string
+        return configItems.toString();
+    },
+
+    callerChange: function() {
+        try {
+            var result = this.newItem("result");
+            result.setAttribute("message", "returning values");
+            var cur_rec = this.getParameter('sysparm_caller');
+            var target = new GlideRecord('sys_user');
+            target.get(cur_rec);
+            if (target.next()) {
+                //Return fields
+                this._addFields('phone', target.phone);
+                tis._addFields('location', target.location);
+                return true;
+            }
+            //Did not find caller
+            return false;
+        } catch (ex) {
+            gs.error("Error: CustomIncidentAjax.callerChange: ", ex);
+            throw ex;
+        }
+    },
+
+    _addFields: function(name, value) {
+        var fields = this.newItem("field");
+        fields.setAttribute("name", name);
+        fields.setAttribute("value", value);
+    },
+
+    type: 'CustomIncidentAJAX'
+});]]></script>
+<sys_class_name>sys_script_include</sys_class_name>
+<sys_created_by>russell.painter@linium.com</sys_created_by>
+<sys_created_on>2018-07-03 13:07:44</sys_created_on>
+<sys_id>02789982dbc7134889fb622dca961916</sys_id>
+<sys_mod_count>13</sys_mod_count>
+<sys_name>CustomIncidentAJAX</sys_name>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_include_02789982dbc7134889fb622dca961916</sys_update_name>
+<sys_updated_by>TXD3PP</sys_updated_by>
+<sys_updated_on>2025-06-05 19:19:35</sys_updated_on>
+</sys_script_include>
+</unload>
