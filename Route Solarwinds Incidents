@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:27:58">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>false</action_update>
+<active>true</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition/>
+<description>Routes incoming Solarwinds incidents based on support group for CI or SolarWinds data</description>
+<execute_function>false</execute_function>
+<filter_condition table="incident">correlation_display=SWI^EQ<item goto="false" or="false" field="correlation_display" endquery="false" value="SWI" operator="=" newquery="false"/>
+<item goto="false" or="false" field="" endquery="true" value="" operator="=" newquery="false"/>
+</filter_condition>
+<is_rest>false</is_rest>
+<message/>
+<name>Route Solarwinds incidents</name>
+<order>1000</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[(function executeRule(current, previous /*null when async*/ ) {
+
+    var serviceCenterGroup = 'b97ab35c0f2ceb007340807be1050e67'; // Service Center is failback assignment group
+    var telecomOnCallGroup = 'e0906304db8deb00b9cfebd8489619b2'; // Telecom Support On Call
+    var telecomOnCallSchedule = '9f88f28d47248a904d55fce2026d4343'; // 7-5 weekdays excluding holidays
+    var desktopOnCallGroup = '115725a91b5afdd06bda8448624bcb03'; // Desktop Support Remote
+
+    var targetGroup = current.assignment_group; // Set target to current group initially
+    var workNotes = '';
+
+    // If assignment group comes over as Service Center or is empty, perform assignment lookups
+    if (current.assignment_group == serviceCenterGroup || !current.assignment_group) {
+        targetGroup = serviceCenterGroup; // Set target to Service Center
+        if (current.cmdb_ci) {
+            // Check for support group field on CI
+            var ci = new GlideRecord(current.cmdb_ci.sys_class_name);
+            ci.get(current.cmdb_ci.sys_id);
+
+            if (ci.isValidRecord()) {
+                if (ci.support_group) {
+                    targetGroup = ci.getValue('support_group');
+                    var catUrl = '[code]<a href="' + gs.getProperty('glide.servlet.uri') + '/now/nav/ui/classic/params/target/com.glideapp.servicecatalog_cat_item_view.do%3Fv%3D1%26sysparm_id%3D47a8f8aadbf7d05489fb622dca9619bc" target="_blank">' + 'Update, Add Manual, or Report Missing CI in ServiceNow' + '</a>[/code]';
+                    workNotes = 'ServiceNow assigned this incident to ' + ci.getDisplayValue('support_group') + ' based on the support group field on the CI record.';
+                    workNotes += '\n\nIf this is the incorrect support group for this CI, please open a service request with the appropriate details to have it updated. ' + catUrl;
+                }
+
+
+                if (targetGroup == serviceCenterGroup) {
+                    // No appropriate assignment group has been set; failback to SolarWinds passed data
+                    if (ci.u_solarwinds_itsm_group) {
+                        var swGroup = new GlideRecord('sys_user_group');
+                        swGroup.get('name', ci.getValue('u_solarwinds_itsm_group'));
+
+                        if (swGroup.isValidRecord()) {
+                            targetGroup = swGroup.sys_id;
+                            workNotes += 'Incident assigned to ' + swGroup.getDisplayValue() + ' based on SolarWinds ITSM group field.';
+                        } else {
+                            if (swGroupName.startsWith('Telecom Support')) {
+                                var nfsGroupName = swGroupName.replace('Telecom Support', 'Network Field Svcs');
+                                var nfsGroup = new GlideRecord('sys_user_group');
+                                nfsGroup.get('name', nfsGroupName);
+
+                                if (nfsGroup.isValidRecord()) {
+                                    targetGroup = nfsGroup.sys_id;
+                                    workNotes += 'Incident assigned to ' + nfsGroup.getDisplayValue() + ' based on SolarWinds ITSM group field conversion from related Telecom Support group.';
+                                } else {
+                                    workNotes += 'SolarWinds ITSM group value ' + ci.getValue('u_solarwinds_itsm_group') + ' does not match any groups in ServiceNow. Corresponding Network Field Svcs group also does not match any groups in ServiceNow. Manual assignment required by Service Center.';
+                                }
+                            } else {
+                                workNotes += 'SolarWinds ITSM group value ' + ci.getValue('u_solarwinds_itsm_group') + ' does not match any groups in ServiceNow. Manual assignment required by Service Center.';
+                            }
+                        }
+
+                    } else {
+                        workNotes += 'Unable to identify appropriate group for assignment from SolarWinds data. Manual assignment required by Service Center.';
+                    }
+                }
+            }
+        } else {
+            // CI was not set on incident. Try to discern intended assignment group from incident description.
+            var desc = current.description;
+            var indexStart = -1;
+            var indexEnd = -1;
+            var swTextGroup = '';
+
+            if (desc.indexOf('ITSM group ') > -1) {
+                indexStart = desc.indexOf('ITSM group ') + ('ITSM group ').length;
+                indexEnd = desc.indexOf(' has been identified');
+                swTextGroup = desc.substring(indexStart, indexEnd);
+                swTextGroup = swTextGroup.trim();
+            }
+
+            if (indexStart < 0 && desc.indexOf('Owner: ') > -1) {
+                indexStart = desc.indexOf('Owner: ') + ('Owner: ').length;
+                indexEnd = desc.indexOf('\n', indexStart);
+                if (indexEnd > -1)
+                    swTextGroup = desc.substring(indexStart, indexEnd).trim();
+                else
+                    swTextGroup = desc.substring(indexStart).trim();
+            }
+
+            if (swTextGroup) {
+                var swDescGroup = new GlideRecord('sys_user_group');
+                swDescGroup.get('name', swTextGroup);
+
+                if (swDescGroup.isValidRecord()) {
+                    targetGroup = swDescGroup.sys_id;
+                    workNotes += 'Incident assigned to ' + swDescGroup.getDisplayValue() + ' based on parsing of description from SolarWinds.';
+                } else {
+                    if (swTextGroup.startsWith('Telecom Support')) {
+                        var nfsDescGroupName = swTextGroup.replace('Telecom Support', 'Network Field Svcs');
+                        var nfsDescGroup = new GlideRecord('sys_user_group');
+                        nfsDescGroup.get('name', nfsDescGroupName);
+
+                        if (nfsDescGroup.isValidRecord()) {
+                            targetGroup = nfsDescGroup.sys_id;
+                            workNotes += 'Incident assigned to ' + nfsDescGroup.getDisplayValue() + ' based on SolarWinds ITSM group field conversion from related Telecom Support group parsed from SolarWinds description.';
+                        } else {
+                            workNotes += 'SolarWinds description field group value ' + swTextGroup + ' does not match any groups in ServiceNow. Corresponding Network Field Svcs group also does not match any groups in ServiceNow. Manual assignment required by Service Center.';
+                        }
+                    } else {
+                        workNotes += 'SolarWinds description field group value ' + swTextGroup + ' does not match any groups in ServiceNow. Manual assignment required by Service Center.';
+                    }
+                }
+            }
+
+            workNotes += 'Unable to identify appropriate group for assignment due to no CI match being found. Manual assignment required by Service Center.';
+        }
+    }
+
+    // Check for telecom and desktop for special handling
+    var group = new GlideRecord('sys_user_group');
+    group.get(targetGroup);
+
+    if (group.isValidRecord()) {
+        if (group.getValue('name').startsWith('Telecom Support') || group.getValue('name').startsWith('Network Field Svcs')) {
+            var schRec = new GlideRecord('cmn_schedule');
+            schRec.get(telecomOnCallSchedule);
+
+            var sch = new GlideSchedule(schRec.sys_id);
+            if (!sch.isInSchedule(new GlideDateTime())) {
+                // Currently outside of business hours, so reroute to Telecom Support On Call
+                targetGroup = telecomOnCallGroup;
+                if (workNotes)
+                    workNotes += '\n\n';
+                workNotes += 'Incident assigned to ' + 'Telecom Support On Call' + ' based on CI support group field being set to a Network Field Svcs group, but it currently being outside of business hours.';
+            }
+        }
+
+        if (group.getValue('name').startsWith('Desktop Support') && group.getUniqueValue() != desktopOnCallGroup) {
+            targetGroup = desktopOnCallGroup;
+            if (workNotes)
+                workNotes += '\n\n';
+            workNotes += 'Incident rerouted to ' + 'Desktop Support Remote' + ' due to Desktop Support regional group assignment.';
+        }
+    }
+
+    current.work_notes = workNotes;
+
+    if (targetGroup)
+        current.assignment_group = targetGroup;
+
+})(current, previous);]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>M01837W</sys_created_by>
+<sys_created_on>2024-02-20 21:46:41</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>51dedd281b688a147e9e535b234bcb88</sys_id>
+<sys_mod_count>30</sys_mod_count>
+<sys_name>Route Solarwinds incidents</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_51dedd281b688a147e9e535b234bcb88</sys_update_name>
+<sys_updated_by>M01837W</sys_updated_by>
+<sys_updated_on>2025-03-31 15:25:56</sys_updated_on>
+<template/>
+<when>before</when>
+</sys_script>
+</unload>
