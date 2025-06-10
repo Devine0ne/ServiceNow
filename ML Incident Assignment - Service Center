@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<unload unload_date="2025-06-10 03:23:53">
+<sys_script action="INSERT_OR_UPDATE">
+<abort_action>false</abort_action>
+<access>package_private</access>
+<action_delete>false</action_delete>
+<action_insert>true</action_insert>
+<action_query>false</action_query>
+<action_update>false</action_update>
+<active>true</active>
+<add_message>false</add_message>
+<advanced>true</advanced>
+<change_fields>false</change_fields>
+<client_callable>false</client_callable>
+<collection>incident</collection>
+<condition/>
+<description>Uses Predictive Intelligence to set the predicted and confidence level fields. Assigns value if threshold is met.</description>
+<execute_function>false</execute_function>
+<filter_condition table="incident">u_predicted_assignment_groupISEMPTY^contact_typeINphone,self-service^opened_byNOT LIKEIntegration^EQ<item goto="false" or="false" field="u_predicted_assignment_group" endquery="false" value="" operator="ISEMPTY" newquery="false"/>
+<item goto="false" or="false" field="contact_type" endquery="false" value="phone,self-service" operator="IN" newquery="false"/>
+<item goto="false" or="false" field="opened_by" endquery="false" value="Integration" operator="NOT LIKE" newquery="false"/>
+<item goto="false" or="false" field="" endquery="true" value="" operator="=" newquery="false"/>
+</filter_condition>
+<is_rest>false</is_rest>
+<message/>
+<name>ML Incident Assignment - Service Center</name>
+<order>1500</order>
+<priority>100</priority>
+<rest_method display_value=""/>
+<rest_method_text/>
+<rest_service display_value=""/>
+<rest_service_text/>
+<rest_variables/>
+<role_conditions/>
+<script><![CDATA[(function executeRule(current, previous /*null when async*/) {
+  // Get the active ML solution
+  var mlSolution = sn_ml.ClassificationSolutionStore.get('ml_x_boofr_global_global_incident_assignment_bokf');
+
+  // Get the confidence threshold from the system property, with a fallback
+  var confidenceThreshold = parseFloat(gs.getProperty('u_ml_assignment_confidence_threshold'));
+
+  // Configure optional parameters
+  var options = {};
+  options.top_n = 1;
+
+  try {
+    // Run prediction using the active version of the ML model
+    var results = mlSolution.getActiveVersion().predict(current, options);
+    var obj = JSON.parse(results);
+    var prediction = obj[Object.keys(obj)[0]][0];
+    var predictedValue = prediction.predictedValue;
+    var confidence = prediction.confidence;
+
+      if (predictedValue) {
+        // Find the sys_id of the predicted assignment group
+        var assignmentGroup = new GlideRecord('sys_user_group');
+        if (assignmentGroup.get('name', predictedValue)) {
+          current.u_predicted_assignment_group = assignmentGroup.sys_id;
+          current.u_predicted_assignment_group_confidence = confidence;
+          //gs.log('Assignment Group sys_id: ' + assignmentGroup.sys_id);
+          //gs.log('Assignment Group Confidence: ' + confidence);
+			}
+
+      // Set the Incident Category if confidence is high and contact type is self-service
+      if (confidence > confidenceThreshold && current.contact_type == 'self-service' && !assignmentGroup.u_exclude_from_predictive_intelligence) {
+        current.assignment_group = assignmentGroup.sys_id;
+		current.u_routed_by_pi = true;
+        current.work_notes = '**Incident Assignment Group Item Set Automatically by Predictive Intelligence**';
+      }
+    }
+  } catch (e) {
+    gs.error('Error during ML prediction: ' + e.message);
+  }
+})(current, previous);
+]]></script>
+<sys_class_name>sys_script</sys_class_name>
+<sys_created_by>JKC2TD</sys_created_by>
+<sys_created_on>2025-02-19 18:46:55</sys_created_on>
+<sys_domain>global</sys_domain>
+<sys_domain_path>/</sys_domain_path>
+<sys_id>932928c61b7f565416f111761a4bcbef</sys_id>
+<sys_mod_count>38</sys_mod_count>
+<sys_name>ML Incident Assignment - Service Center</sys_name>
+<sys_overrides display_value=""/>
+<sys_package display_value="Global" source="global">global</sys_package>
+<sys_policy/>
+<sys_scope display_value="Global">global</sys_scope>
+<sys_update_name>sys_script_932928c61b7f565416f111761a4bcbef</sys_update_name>
+<sys_updated_by>JKC2TD</sys_updated_by>
+<sys_updated_on>2025-05-22 15:52:14</sys_updated_on>
+<template/>
+<when>before</when>
+</sys_script>
+</unload>
