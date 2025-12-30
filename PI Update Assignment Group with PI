@@ -1,0 +1,25 @@
+(function executeRule(current, previous /*null when async*/ ) {
+
+    try {
+        // Get the active ML solution
+        var mlSolution = sn_ml.ClassificationSolutionStore.get('ml_incident_assignment');
+
+        // Configure optional parameters
+        var options = {};
+        options.top_n = 3;
+
+        // Run prediction using the active version of the ML model
+        var results = mlSolution.getActiveVersion().predict(current, options);
+        var obj = JSON.parse(results);
+        var prediction = obj[Object.keys(obj)[0]][0];
+        var predictedValue = prediction.predictedSysId;
+
+        current.assignment_group = predictedValue;
+		current.work_notes = '**Incident Assignment Group Set Automatically by Predictive Intelligence**';
+
+        // }
+    } catch (e) {
+        gs.error('Error during Predictive Intellignce prediction: ' + e.message);
+    }
+
+})(current, previous);
