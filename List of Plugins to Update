@@ -1,0 +1,8 @@
+var gr = new GlideRecord('sys_store_app');
+gr.addQuery('update_available', true);
+gr.addQuery('active', true);
+gr.orderBy('name');
+gr.query();
+while (gr.next()) {
+	gs.info(gr.getValue('name') + ' | ' + gr.getValue('scope') + ' | installed ' + gr.getValue('version') + ' | latest: ' + gr.getValue('latest_version'));
+}
