@@ -1,0 +1,62 @@
+var categories = {};
+    var rows = [];
+
+    function csv(value) {
+        return '"' + String(value || '').replace(/"/g, '""') + '"';
+    }
+
+    // Retrieve active English incident categories.
+    var category = new GlideRecord('sys_choice');
+    category.addQuery('name', 'incident');
+    category.addQuery('element', 'category');
+    category.addQuery('language', 'en');
+    category.addQuery('inactive', false);
+    category.orderBy('sequence');
+    category.query();
+
+    while (category.next()) {
+        var value = category.getValue('value');
+        categories[value] = category.getValue('label');
+        rows.push({
+            category: categories[value],
+            categoryValue: value,
+            subcategory: '',
+            subcategoryValue: ''
+        });
+    }
+
+    // Retrieve active English incident subcategories.
+    var subcategory = new GlideRecord('sys_choice');
+    subcategory.addQuery('name', 'incident');
+    subcategory.addQuery('element', 'subcategory');
+    subcategory.addQuery('language', 'en');
+    subcategory.addQuery('inactive', false);
+    subcategory.orderBy('dependent_value');
+    subcategory.orderBy('sequence');
+    subcategory.query();
+
+    while (subcategory.next()) {
+        var parentValue = subcategory.getValue('dependent_value') || '';
+
+        rows.push({
+            category: categories[parentValue] || parentValue,
+            categoryValue: parentValue,
+            subcategory: subcategory.getValue('label'),
+            subcategoryValue: subcategory.getValue('value')
+        });
+    }
+
+    var output = [
+        'Category,Category Value,Subcategory,Subcategory Value'
+    ];
+
+    for (var i = 0; i < rows.length; i++) {
+        output.push([
+            csv(rows[i].category),
+            csv(rows[i].categoryValue),
+            csv(rows[i].subcategory),
+            csv(rows[i].subcategoryValue)
+        ].join(','));
+    }
+
+    gs.print(output.join('\r\n'));
