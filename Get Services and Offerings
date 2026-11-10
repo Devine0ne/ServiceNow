@@ -1,0 +1,26 @@
+var bs = new GlideRecord('cmdb_ci_service');
+bs.addQuery('sys_class_name', 'cmdb_ci_service');
+bs.addQuery('service_classification', 'Business Service');
+bs.orderBy('name');
+bs.query();
+
+while (bs.next()) {
+    gs.print('BUSINESS SERVICE: ' + bs.name);
+
+    // Service Offerings (linked via parent field)
+    var so = new GlideRecord('service_offering');
+    so.addQuery('parent', bs.sys_id);
+    so.query();
+    while (so.next()) {
+        gs.print('   OFFERING: ' + so.name);
+    }
+
+    // Application Services (linked via cmdb_rel_ci, Depends on::Used by)
+    var rel = new GlideRecord('cmdb_rel_ci');
+    rel.addQuery('parent', bs.sys_id);
+    rel.addQuery('child.sys_class_name', 'INSTANCEOF', 'cmdb_ci_service_auto');
+    rel.query();
+    while (rel.next()) {
+        gs.print('   APP SERVICE: ' + rel.child.name + ' (' + rel.type.getDisplayValue() + ')');
+    }
+}
