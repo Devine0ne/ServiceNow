@@ -1,0 +1,50 @@
+function isAppService(gr) {
+    return gr.getRecordClassName() == 'cmdb_ci_service_discovered' ||
+           new TableUtils(gr.getRecordClassName()).getTables().indexOf('cmdb_ci_service_auto') > -1 ||
+           gr.getValue('service_classification') == 'Application Service';
+}
+
+function printAppServices(parentId, bsName, soName) {
+    var rel = new GlideRecord('cmdb_rel_ci');
+    rel.addQuery('parent', parentId);
+    rel.query();
+    var found = false;
+    while (rel.next()) {
+        var child = rel.child.getRefRecord();
+        if (child.isValidRecord() && isAppService(child)) {
+            found = true;
+            gs.print([bsName, soName, child.name, child.getRecordClassName(),
+                      rel.type.getDisplayValue()].join(' | '));
+        }
+    }
+    return found;
+}
+
+gs.print('Business Service | Service Offering | Application Service | App Class | Relationship');
+
+var bs = new GlideRecord('cmdb_ci_service');
+bs.addQuery('service_classification', 'Business Service');
+bs.addQuery('sys_class_name', 'cmdb_ci_service');
+bs.orderBy('name');
+bs.query();
+
+while (bs.next()) {
+    var any = false;
+
+    // App services directly under the Business Service
+    if (printAppServices(bs.sys_id, bs.name, '(direct)')) any = true;
+
+    // Service Offerings, then their App services
+    var so = new GlideRecord('service_offering');
+    so.addQuery('parent', bs.sys_id);
+    so.orderBy('name');
+    so.query();
+    while (so.next()) {
+        any = true;
+        if (!printAppServices(so.sys_id, bs.name, so.name)) {
+            gs.print([bs.name, so.name, '(none)', '', ''].join(' | '));
+        }
+    }
+
+    if (!any) gs.print([bs.name, '(none)', '(none)', '', ''].join(' | '));
+}
