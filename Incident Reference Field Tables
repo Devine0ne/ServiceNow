@@ -1,0 +1,31 @@
+    var incident = new GlideRecord('incident');
+    incident.initialize();
+
+    var fields = incident.getFields();
+    var results = [];
+
+    for (var i = 0; i < fields.size(); i++) {
+        var field = fields.get(i);
+
+        if (String(field.getED().getInternalType()) !== 'reference')
+            continue;
+
+        results.push({
+            name: String(field.getName()),
+            label: String(field.getLabel()),
+            table: String(field.getReferenceTable())
+        });
+    }
+
+    results.sort(function (a, b) {
+        return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    });
+
+    gs.print('Field | Label | Reference table');
+
+    for (var j = 0; j < results.length; j++) {
+        var result = results[j];
+        gs.print(result.name + ' | ' + result.label + ' | ' + result.table);
+    }
+
+    gs.print('Total reference fields: ' + results.length);
