@@ -1,0 +1,316 @@
+/**
+ * ServiceNow CSDM 5.0 Comprehensive Enterprise Master Maturity & Health Audit Tool
+ * Safe Execution Model: Leverages GlideAggregate to protect JVM memory limits.
+ * Framework Target: Complete CSDM 5.0 7-Domain Architecture + Relational Ruleset Engine
+ */
+(function() {
+    gs.log("=== STARTING COMPLETE CSDM 5.0 RECONCILED ENTERPRISE MASTER AUDIT ===");
+
+    var auditSummary = {
+        meta: {
+            execution_time: new Date().toISOString(),
+            framework_version: "CSDM 5.0 (Full Structural Release)"
+        },
+        foundationDomain: {},
+        ideationStrategyDomain: {},
+        designPlanningDomain: {},
+        buildIntegrationDomain: {},
+        serviceDeliveryDomain: {},
+        serviceConsumptionDomain: {},
+        managePortfoliosDomain: {},
+        operationalAttributeMaturity: {},
+        relationshipIntegrity: {}
+    };
+
+    // Helper to evaluate table volume safely without instantiating records
+    function getTableCount(tableName, queryField, queryValue) {
+        if (!gs.tableExists(tableName)) return "Table Not Installed / Extended";
+        try {
+            var ga = new GlideAggregate(tableName);
+            if (queryField && queryValue) {
+                ga.addQuery(queryField, queryValue);
+            }
+            ga.addAggregate('COUNT');
+            ga.query();
+            return ga.next() ? parseInt(ga.getAggregate('COUNT'), 10) : 0;
+        } catch (e) {
+            return "Error: " + e.message;
+        }
+    }
+
+    /**
+     * Sub-routine: Audits the CMDB for CSDM 5.0 prescriptive directional relationship rule violations.
+     * Evaluates live structural paths across domain boundaries using database-side aggregation.
+     */
+    function auditCsdmRelationships() {
+        var relationshipViolationsReport = {
+            total_illegal_relationships_found: 0,
+            violation_breakdown: {}
+        };
+
+        var validationRules = [
+            {
+                parentClass: 'cmdb_ci_business_app', // Digital Product (Design Domain)
+                forbiddenChildren: [
+                    'cmdb_ci_win_server', 'cmdb_ci_linux_server', 'cmdb_ci_esx_server', 
+                    'cmdb_ci_database', 'cmdb_ci_db_instance', 'cmdb_ci_network_adapter'
+                ],
+                reason: "Design-layer Digital Products must map down exclusively to Service Instances (cmdb_ci_service_auto). Direct connections to underlying infrastructure bypass the logical deployment footprint."
+            },
+            {
+                parentClass: 'cmdb_ci_business_capability', // Strategy / Capability Framework
+                forbiddenChildren: [
+                    'cmdb_ci_win_server', 'cmdb_ci_linux_server', 'cmdb_ci_database', 'cmdb_ci_service_auto'
+                ],
+                reason: "Business Capabilities are purely abstract definitions of organizational capabilities. They may only map directly to Business Applications via 'Provides::Provided by' mappings."
+            },
+            {
+                parentClass: 'cmdb_ci_information_object', // Logical Data Model Element
+                forbiddenChildren: [
+                    'cmdb_ci_win_server', 'cmdb_ci_linux_server', 'cmdb_ci_storage_pool'
+                ],
+                reason: "Information Objects describe categories of data at the logical design level and should link to Business Applications, not directly to raw storage assets or bare metal hardware devices."
+            },
+            {
+                parentClass: 'cmdb_ci_service', // Service Portfolio Layer (Business/Tech Mgmt)
+                forbiddenChildren: [
+                    'cmdb_ci_win_server', 'cmdb_ci_linux_server', 'cmdb_ci_database'
+                ],
+                reason: "Portfolio Services must govern Offerings, not stand as direct structural parents to individual hardware CIs."
+            }
+        ];
+
+        if (!gs.tableExists('cmdb_rel_ci')) {
+            return "cmdb_rel_ci table not accessible.";
+        }
+
+        validationRules.forEach(function(rule) {
+            rule.forbiddenChildren.forEach(function(forbiddenChildClass) {
+                var relGA = new GlideAggregate('cmdb_rel_ci');
+                relGA.addQuery('parent.sys_class_name', rule.parentClass);
+                relGA.addQuery('child.sys_class_name', forbiddenChildClass);
+                relGA.addAggregate('COUNT');
+                relGA.query();
+
+                if (relGA.next()) {
+                    var violationCount = parseInt(relGA.getAggregate('COUNT'), 10);
+                    if (violationCount > 0) {
+                        var ruleKey = rule.parentClass + " -> " + forbiddenChildClass;
+                        relationshipViolationsReport.total_illegal_relationships_found += violationCount;
+                        relationshipViolationsReport.violation_breakdown[ruleKey] = {
+                            illegal_relationship_count: violationCount,
+                            architectural_violation_reason: rule.reason
+                        };
+                    }
+                }
+            });
+        });
+
+        return relationshipViolationsReport;
+    }
+
+    // ==========================================
+    // 1. FOUNDATION DOMAIN AUDIT
+    // ==========================================
+    var grandTotalCIs = getTableCount('cmdb_ci');
+    auditSummary.foundationDomain.total_infrastructure_cis = grandTotalCIs;
+
+    auditSummary.foundationDomain.referential_data_counts = {
+        cmn_location: getTableCount('cmn_location'),
+        core_company: getTableCount('core_company'),
+        business_unit: getTableCount('business_unit'),
+        cmn_department: getTableCount('cmn_department'),
+        sys_user_group: getTableCount('sys_user_group'),
+        cmdb_model: getTableCount('cmdb_model'),
+        cmdb_group: getTableCount('cmdb_group'),
+        ast_contract: getTableCount('ast_contract')
+    };
+
+    // Safe Table-Check Strategy for Value Streams (Resolves cmdb_ci_business_process field error)
+    if (gs.tableExists('cmdb_ci_value_stream')) {
+        auditSummary.foundationDomain.value_streams_count = getTableCount('cmdb_ci_value_stream');
+    } else {
+        auditSummary.foundationDomain.value_streams_count = getTableCount('cmdb_ci_business_process'); 
+    }
+    auditSummary.foundationDomain.product_features_count = getTableCount('sn_apm_product_feature'); 
+
+    // Lifecycle Standard Alignment Tracking
+    if (grandTotalCIs > 0 && typeof grandTotalCIs === 'number') {
+        var compliantLifecycleCount = getTableCount('cmdb_ci', 'life_cycle_stage', '!=', '');
+        auditSummary.foundationDomain.lifecycle_standardized_cis = compliantLifecycleCount;
+        auditSummary.foundationDomain.lifecycle_adoption_pct = ((compliantLifecycleCount / grandTotalCIs) * 100).toFixed(2);
+    }
+
+    // CI Class Manager Metadata Profile Governance (cmdb_class_info)
+    auditSummary.foundationDomain.class_info_governance = {
+        total_metadata_profiles: getTableCount('cmdb_class_info'),
+        principal_classes_count: getTableCount('cmdb_class_info', 'principal_class', true),
+        classes_with_pushed_managed_by: getTableCount('cmdb_class_info', 'managed_by_group', '!=', '')
+    };
+
+    // CSDM 5.0 Teams Model Adoption (Flexible multi-group assignment)
+    auditSummary.foundationDomain.csdm_teams_framework = {
+        is_teams_table_present: gs.tableExists('sn_sec_cmn_team') || gs.tableExists('cmdb_key_value'),
+        mapped_team_relationships: getTableCount('cmdb_rel_attributes') 
+    };
+
+    // ==========================================
+    // 2. IDEATION & STRATEGY DOMAIN AUDIT
+    // ==========================================
+    auditSummary.ideationStrategyDomain.tables = {
+        sn_align_core_planning_item: getTableCount('sn_align_core_planning_item'), 
+        sn_align_core_goal: getTableCount('sn_align_core_goal'),                 
+        sn_align_core_target: getTableCount('sn_align_core_target'),             
+        idea: getTableCount('idea')                                              
+    };
+
+    // ==========================================
+    // 3. DESIGN & PLANNING DOMAIN AUDIT
+    // ==========================================
+    var totalBApps = getTableCount('cmdb_ci_business_app');
+    auditSummary.designPlanningDomain.digital_products_count = totalBApps;
+    auditSummary.designPlanningDomain.business_capability_count = getTableCount('cmdb_ci_business_capability');
+    auditSummary.designPlanningDomain.information_object_count = getTableCount('cmdb_ci_information_object');
+    auditSummary.designPlanningDomain.digital_products_missing_product_model = getTableCount('cmdb_ci_business_app', 'product_model', '');
+
+    if (gs.tableExists('cmdb_ci_business_app') && totalBApps > 0) {
+        auditSummary.designPlanningDomain.ownership_governance = {};
+        ['it_application_owner', 'business_owner', 'managed_by'].forEach(function(field) {
+            var filled = getTableCount('cmdb_ci_business_app', field, '!=', '');
+            auditSummary.designPlanningDomain.ownership_governance[field + "_populated"] = filled;
+            auditSummary.designPlanningDomain.ownership_governance[field + "_pct"] = ((filled / totalBApps) * 100).toFixed(2);
+        });
+    }
+
+    var badIpBusApp = new GlideRecord('cmdb_ci_business_app');
+    badIpBusApp.addNotNullQuery('ip_address');
+    badIpBusApp.setLimit(1); 
+    badIpBusApp.query();
+    auditSummary.designPlanningDomain.leaking_operational_data_detected = badIpBusApp.hasNext();
+
+    // ==========================================
+    // 4. BUILD & INTEGRATION DOMAIN AUDIT
+    // ==========================================
+    auditSummary.buildIntegrationDomain.tables = {
+        cmdb_ci_sbom_artifact: getTableCount('cmdb_ci_sbom_artifact'),       
+        sn_devops_build_artifact: getTableCount('sn_devops_build_artifact'), 
+        cmdb_ci_sdlc_component: getTableCount('cmdb_ci_sdlc_component')     
+    };
+
+    // ==========================================
+    // 5. SERVICE DELIVERY DOMAIN AUDIT
+    // ==========================================
+    auditSummary.serviceDeliveryDomain.total_service_instances = getTableCount('cmdb_ci_service_auto');
+    
+    if (gs.tableExists('cmdb_ci_service_auto')) {
+        auditSummary.serviceDeliveryDomain.service_instances_breakdown = {};
+        var serviceInstGA = new GlideAggregate('cmdb_ci_service_auto');
+        serviceInstGA.addAggregate('COUNT');
+        serviceInstGA.groupBy('service_classification');
+        serviceInstGA.query();
+        
+        while (serviceInstGA.next()) {
+            var classification = serviceInstGA.getValue('service_classification') || 'Undefined';
+            var count = parseInt(serviceInstGA.getAggregate('COUNT'), 10);
+            var labelMapping = (classification === 'Technical Service') ? 'Technology Management Service Instance' : classification;
+            auditSummary.serviceDeliveryDomain.service_instances_breakdown[labelMapping] = count;
+        }
+    }
+
+    // ==========================================
+    // 6. SERVICE CONSUMPTION DOMAIN AUDIT
+    // ==========================================
+    auditSummary.serviceConsumptionDomain.business_services_count = getTableCount('cmdb_ci_service', 'service_classification', 'Business Service');
+    
+    if (gs.tableExists('service_offering')) {
+        auditSummary.serviceConsumptionDomain.service_offerings_breakdown = {};
+        var offeringGA = new GlideAggregate('service_offering');
+        offeringGA.addAggregate('COUNT');
+        offeringGA.groupBy('service_classification');
+        offeringGA.query();
+        
+        while (offeringGA.next()) {
+            var offClass = offeringGA.getValue('service_classification') || 'Undefined';
+            var offCount = parseInt(offeringGA.getAggregate('COUNT'), 10);
+            var modernLabel = (offClass === 'Technical Service') ? 'Technology Management Service Offering' : offClass;
+            auditSummary.serviceConsumptionDomain.service_offerings_breakdown[modernLabel] = offCount;
+        }
+    }
+
+    auditSummary.serviceConsumptionDomain.customer_consumption_tables = {
+        sn_install_base_item: getTableCount('sn_install_base_item'), 
+        sn_shop_sold_product: getTableCount('sn_shop_sold_product')  
+    };
+
+    // ==========================================
+    // 7. MANAGE PORTFOLIOS DOMAIN AUDIT
+    // ==========================================
+    auditSummary.managePortfoliosDomain.portfolio_inventories = {
+        spm_service_portfolio: getTableCount('spm_service_portfolio'),
+        sn_apm_business_application_portfolio: getTableCount('sn_apm_business_application_portfolio'),
+        spm_taxonomy_node: getTableCount('spm_taxonomy_node') 
+    };
+
+    // ==========================================
+    // 8. OPERATIONAL ATTRIBUTE MATURITY (CI Support Routing)
+    // ==========================================
+    if (grandTotalCIs > 0 && typeof grandTotalCIs === 'number') {
+        auditSummary.operationalAttributeMaturity.infrastructure_ci_coverage = {};
+        ['assignment_group', 'support_group', 'managed_by_group', 'support_group'].forEach(function(attr) {
+            var populatedCount = getTableCount('cmdb_ci', attr, '!=', '');
+            auditSummary.operationalAttributeMaturity.infrastructure_ci_coverage[attr + "_populated"] = populatedCount;
+            auditSummary.operationalAttributeMaturity.infrastructure_ci_coverage[attr + "_pct"] = ((populatedCount / grandTotalCIs) * 100).toFixed(2);
+        });
+    }
+
+    // ==========================================
+    // 9. RELATIONSHIP INTEGRITY & VALIDITY
+    // ==========================================
+    auditSummary.relationshipIntegrity.custom_relationship_definitions_count = getTableCount('cmdb_rel_type', 'sys_created_by', '!=', 'admin');
+
+    if (gs.tableExists('cmdb_rel_ci')) {
+        auditSummary.relationshipIntegrity.active_relationships_by_type = {};
+        var relGA = new GlideAggregate('cmdb_rel_ci');
+        relGA.addAggregate('COUNT');
+        relGA.groupBy('type.name');
+        relGA.query();
+
+        while (relGA.next()) {
+            var typeName = relGA.getValue('type.name') || 'Unknown';
+            auditSummary.relationshipIntegrity.active_relationships_by_type[typeName] = parseInt(relGA.getAggregate('COUNT'), 10);
+        }
+    }
+
+    if (gs.tableExists('cmdb_rel_ci')) {
+        // Direct Design-to-Infrastructure Bypasses
+        var structuralBypassGA = new GlideAggregate('cmdb_rel_ci');
+        structuralBypassGA.addQuery('parent.sys_class_name', 'cmdb_ci_business_app');
+        structuralBypassGA.addQuery('child.sys_class_name', 'IN', 'cmdb_ci_win_server,cmdb_ci_linux_server,cmdb_ci_esx_server,cmdb_ci_database');
+        structuralBypassGA.addAggregate('COUNT');
+        structuralBypassGA.query();
+        auditSummary.relationshipIntegrity.invalid_direct_design_to_infra_bypasses = structuralBypassGA.next() ? parseInt(structuralBypassGA.getAggregate('COUNT'), 10) : 0;
+
+        // Trace for orphaned Data Assets
+        var orphanInfoObjGA = new GlideAggregate('cmdb_rel_ci');
+        orphanInfoObjGA.addQuery('child.sys_class_name', 'cmdb_ci_information_object');
+        orphanInfoObjGA.addQuery('parent.sys_class_name', 'cmdb_ci_business_app');
+        orphanInfoObjGA.addAggregate('COUNT');
+        orphanInfoObjGA.query();
+        var linkedInfoObjects = orphanInfoObjGA.next() ? parseInt(orphanInfoObjGA.getAggregate('COUNT'), 10) : 0;
+        
+        var totalInfoObjects = getTableCount('cmdb_ci_information_object');
+        if (typeof totalInfoObjects === 'number') {
+            auditSummary.relationshipIntegrity.orphaned_information_objects = totalInfoObjects - linkedInfoObjects;
+        }
+
+        // Run prescriptive validation matrix sub-routine
+        auditSummary.relationshipIntegrity.csdm_rule_violations_profile = auditCsdmRelationships();
+    }
+
+    // ==========================================
+    // OUTPUT GENERATION
+    // ==========================================
+    gs.log("=== UNIFIED CSDM 5.0 ENTERPRISE AUDIT RESULTS (JSON) ===");
+    gs.log(JSON.stringify(auditSummary, null, 2));
+    gs.log("=== END OF AUDIT ===");
+})();
