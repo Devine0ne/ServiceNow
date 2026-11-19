@@ -1,0 +1,183 @@
+/**
+ * List the reference fields on a form view and the tables they point to.
+ *
+ * Run in: System Definition > Scripts - Background (global scope, admin).
+ * Read-only: it only queries form layout and dictionary records.
+ *
+ * Output per field: table | view | section | label | column | type | related table | defined on
+ * Fields in the layout that don't exist on the table are listed separately.
+ */
+(function () {
+
+    // ---------------- Settings ----------------
+    var TABLES = ['incident'];      // e.g. ['incident', 'problem', 'change_request']
+    var VIEW = '';                  // '' = Default view; otherwise the view NAME, e.g. 'ess', 'Major Incidents'
+    var INCLUDE_LIST_FIELDS = true; // include glide_list fields (Watch list, etc.)
+    var INCLUDE_DOT_WALKED = true;  // include dot-walked layout fields like caller_id.manager
+    var DOMAIN = 'global';          // form layout domain to read
+    // ------------------------------------------
+
+    var REF_TYPES = { reference: true, document_id: true };
+    if (INCLUDE_LIST_FIELDS) REF_TYPES.glide_list = true;
+
+    var dictCache = {};
+    var hierCache = {};
+
+    function hierarchy(table) {
+        if (!hierCache[table]) {
+            var arr = new GlideTableHierarchy(table).getTables(); // table first, then parents
+            var out = [];
+            for (var i = 0; i < arr.length; i++) out.push(String(arr[i]));
+            hierCache[table] = out;
+        }
+        return hierCache[table];
+    }
+
+    // Dictionary entry for a field, searched from the table up through its parents.
+    function getDict(table, field) {
+        var key = table + '.' + field;
+        if (dictCache.hasOwnProperty(key)) return dictCache[key];
+        var result = null;
+        var tables = hierarchy(table);
+        for (var i = 0; i < tables.length && !result; i++) {
+            var d = new GlideRecord('sys_dictionary');
+            d.addQuery('name', tables[i]);
+            d.addQuery('element', field);
+            d.setLimit(1);
+            d.query();
+            if (d.next()) {
+                result = {
+                    label: String(d.getValue('column_label') || ''),
+                    type: String(d.getValue('internal_type') || ''),
+                    reference: String(d.getValue('reference') || ''),
+                    dependent: String(d.getValue('dependent_on_field') || ''),
+                    definedOn: tables[i]
+                };
+            }
+        }
+        dictCache[key] = result;
+        return result;
+    }
+
+    // Resolve plain or dot-walked fields (caller_id.manager) to the final dictionary entry.
+    function resolve(table, path) {
+        var parts = path.split('.');
+        var t = table;
+        for (var i = 0; i < parts.length - 1; i++) {
+            var hop = getDict(t, parts[i]);
+            if (!hop || !hop.reference) return null;
+            t = hop.reference;
+        }
+        return getDict(t, parts[parts.length - 1]);
+    }
+
+    function getViewId(viewName) {
+        if (!viewName || viewName.toLowerCase() === 'default' || viewName === 'Default view')
+            return 'Default view';
+        var v = new GlideRecord('sys_ui_view');
+        v.addQuery('name', viewName).addOrCondition('title', viewName);
+        v.query();
+        return v.next() ? v.getUniqueValue() : null;
+    }
+
+    function addDomain(gr) {
+        if (DOMAIN && gr.isValidField('sys_domain')) gr.addQuery('sys_domain', DOMAIN);
+    }
+
+    // Sections in form order (via sys_ui_form), falling back to sys_ui_section.
+    function getSections(table, viewId) {
+        var sections = [];
+        var form = new GlideRecord('sys_ui_form');
+        form.addQuery('name', table);
+        form.addQuery('view', viewId);
+        addDomain(form);
+        form.query();
+        if (form.next()) {
+            var fs = new GlideRecord('sys_ui_form_section');
+            fs.addQuery('sys_ui_form', form.getUniqueValue());
+            fs.orderBy('position');
+            fs.query();
+            while (fs.next()) {
+                sections.push({
+                    id: String(fs.getValue('sys_ui_section')),
+                    caption: String(fs.sys_ui_section.caption || '') || '(main)'
+                });
+            }
+        }
+        if (sections.length) return sections;
+
+        var s = new GlideRecord('sys_ui_section');
+        s.addQuery('name', table);
+        s.addQuery('view', viewId);
+        addDomain(s);
+        s.query();
+        while (s.next()) {
+            sections.push({ id: s.getUniqueValue(), caption: String(s.getValue('caption') || '') || '(main)' });
+        }
+        return sections;
+    }
+
+    function pad(str, n) {
+        str = String(str);
+        while (str.length < n) str += ' ';
+        return str;
+    }
+
+    var lines = [];
+    var csv = ['table,view,section,label,column,type,related_table,defined_on'];
+
+    TABLES.forEach(function (table) {
+        var viewLabel = VIEW || 'Default view';
+        var viewId = getViewId(VIEW);
+        lines.push('');
+        lines.push('=== ' + table + ' / ' + viewLabel + ' ===');
+
+        if (!viewId) { lines.push('  View not found: ' + VIEW); return; }
+        if (!new GlideRecord(table).isValid()) { lines.push('  Table not found: ' + table); return; }
+
+        var sections = getSections(table, viewId);
+        if (!sections.length) { lines.push('  No form layout found for this view/domain.'); return; }
+
+        var found = [], missing = [];
+
+        sections.forEach(function (sec) {
+            var el = new GlideRecord('sys_ui_element');
+            el.addQuery('sys_ui_section', sec.id);
+            el.orderBy('position');
+            el.query();
+            while (el.next()) {
+                if (el.getValue('type')) continue; // skip splits, formatters, annotations, lists
+                var field = String(el.getValue('element') || '');
+                if (!field) continue;
+                if (field.indexOf('.') > -1 && !INCLUDE_DOT_WALKED) continue;
+
+                var d = resolve(table, field);
+                if (!d) { missing.push(sec.caption + ': ' + field); continue; }
+                if (!REF_TYPES[d.type]) continue;
+
+                var related = d.type === 'document_id'
+                    ? '(dynamic, table from ' + (d.dependent || '?') + ')'
+                    : d.reference;
+                found.push({ section: sec.caption, label: d.label, column: field, type: d.type, related: related, definedOn: d.definedOn });
+            }
+        });
+
+        lines.push(pad('Section', 26) + pad('Label', 28) + pad('Column', 30) + pad('Type', 13) + pad('Related table', 26) + 'Defined on');
+        lines.push(new Array(140).join('-'));
+        found.forEach(function (f) {
+            lines.push(pad(f.section, 26) + pad(f.label, 28) + pad(f.column, 30) + pad(f.type, 13) + pad(f.related, 26) + f.definedOn);
+            csv.push([table, viewLabel, f.section, f.label, f.column, f.type, f.related, f.definedOn]
+                .map(function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; }).join(','));
+        });
+        lines.push('Reference fields: ' + found.length);
+
+        if (missing.length) {
+            lines.push('');
+            lines.push('In the layout but not in the dictionary (will not render):');
+            missing.forEach(function (m) { lines.push('  ' + m); });
+        }
+    });
+
+    gs.print(lines.join('\n'));
+    gs.print('\n--- CSV ---\n' + csv.join('\n'));
+})();
