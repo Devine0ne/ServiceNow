@@ -1,0 +1,149 @@
+/**
+ * Incident Category Hierarchy Export
+ * ------------------------------------------------------------------
+ * Prints Category -> Subcategory (-> any further dependent field) as CSV,
+ * one row per path, plus orphaned and empty values.
+ * Follows the dictionary dependency chain automatically, so custom
+ * third-level fields (e.g. u_item dependent on subcategory) are included.
+ *
+ * Run in: System Definition > Scripts - Background (global scope).
+ * READ-ONLY: queries only, changes nothing.
+ * ------------------------------------------------------------------
+ */
+(function exportCategoryHierarchy() {
+
+    // ======================= CONFIG =======================
+    var TABLE = 'incident';
+    var ROOT_FIELD = 'category';
+    var LANGUAGE = 'en';
+    var INCLUDE_INACTIVE = false;
+    var MAX_LEVELS = 5;
+    // ======================================================
+
+    var dictProbe = new GlideRecord('sys_dictionary');
+    var DEP_FIELD = dictProbe.isValidField('dependent_on_field') ? 'dependent_on_field' : 'dependent';
+
+    function dependentsOf(field) {
+        var out = [];
+        var d = new GlideRecord('sys_dictionary');
+        d.addQuery('name', TABLE);
+        d.addQuery(DEP_FIELD, field);
+        d.query();
+        while (d.next()) out.push(String(d.getValue('element')));
+        return out;
+    }
+
+    function fieldLabel(field) {
+        var d = new GlideRecord('sys_dictionary');
+        d.addQuery('name', TABLE);
+        d.addQuery('element', field);
+        d.query();
+        return d.next() ? String(d.getValue('column_label')) : field;
+    }
+
+    function loadChoices(field) {
+        var byParent = {};
+        var all = [];
+        var gr = new GlideRecord('sys_choice');
+        gr.addQuery('name', TABLE);
+        gr.addQuery('element', field);
+        gr.addQuery('language', LANGUAGE);
+        if (!INCLUDE_INACTIVE) gr.addQuery('inactive', false);
+        gr.orderBy('dependent_value');
+        gr.orderBy('sequence');
+        gr.orderBy('label');
+        gr.query();
+        while (gr.next()) {
+            var c = {
+                value: String(gr.getValue('value') || ''),
+                label: String(gr.getValue('label') || ''),
+                dep: String(gr.getValue('dependent_value') || ''),
+                inactive: String(gr.getValue('inactive'))
+            };
+            all.push(c);
+            (byParent[c.dep] = byParent[c.dep] || []).push(c);
+        }
+        return { all: all, byParent: byParent };
+    }
+
+    // ---------- Work out the dependency chain ----------
+    var levels = [ROOT_FIELD];
+    var notes = [];
+    var next = dependentsOf(ROOT_FIELD);
+    while (next.length && levels.length < MAX_LEVELS) {
+        if (next.length > 1) notes.push('Several fields depend on "' + levels[levels.length - 1] + '": ' + next.join(', ') + ' (following "' + next[0] + '" only)');
+        levels.push(next[0]);
+        next = dependentsOf(next[0]);
+    }
+    if (levels.length === 1 && ROOT_FIELD === 'category') {
+        levels.push('subcategory');
+        notes.push('No dictionary dependency found on category; assumed subcategory.');
+    }
+
+    var data = levels.map(loadChoices);
+    var labels = levels.map(fieldLabel);
+
+    // ---------- Build rows ----------
+    var rows = [];
+    var empty = [];
+
+    function walk(level, kids, path) {
+        kids.forEach(function (c) {
+            var p = path.concat([c.value, c.label]);
+            if (level + 1 >= levels.length) { rows.push(p); return; }
+            var children = data[level + 1].byParent[c.value] || [];
+            if (!children.length) {
+                rows.push(p);
+                empty.push(labels[level] + ' "' + c.label + '" (' + c.value + ') has no ' + labels[level + 1] + ' values');
+            } else {
+                walk(level + 1, children, p);
+            }
+        });
+    }
+    walk(0, data[0].all, []);
+
+    // ---------- Orphans (dependent value matches no parent) ----------
+    var orphans = [];
+    for (var l = 1; l < levels.length; l++) {
+        var parentValues = {};
+        data[l - 1].all.forEach(function (c) { parentValues[c.value] = true; });
+        data[l].all.forEach(function (c) {
+            if (!parentValues[c.dep]) {
+                orphans.push(labels[l] + ' "' + c.label + '" (' + c.value + ') -> dependent value "' + c.dep + '" not found in active ' + labels[l - 1]);
+            }
+        });
+    }
+
+    // ---------- Output ----------
+    function csv(v) { return '"' + String(v === undefined ? '' : v).replace(/"/g, '""') + '"'; }
+
+    var header = [];
+    labels.forEach(function (lbl) { header.push(lbl + ' value', lbl + ' label'); });
+    var width = header.length;
+
+    var out = [];
+    out.push('Dependency chain: ' + levels.join(' -> ') + '   (table: ' + TABLE + ', language: ' + LANGUAGE + (INCLUDE_INACTIVE ? ', incl. inactive' : ', active only') + ')');
+    notes.forEach(function (n) { out.push('NOTE: ' + n); });
+    out.push('');
+    out.push(header.map(csv).join(','));
+    rows.forEach(function (r) {
+        while (r.length < width) r.push('');
+        out.push(r.map(csv).join(','));
+    });
+
+    out.push('');
+    out.push('Counts: ' + levels.map(function (f, i) { return labels[i] + '=' + data[i].all.length; }).join(', ') + ', rows=' + rows.length);
+
+    if (empty.length) {
+        out.push('');
+        out.push('Values with no children (' + empty.length + '):');
+        empty.forEach(function (e) { out.push('  - ' + e); });
+    }
+    if (orphans.length) {
+        out.push('');
+        out.push('ORPHANS - will never appear on the form (' + orphans.length + '):');
+        orphans.forEach(function (o) { out.push('  - ' + o); });
+    }
+
+    gs.print('\n' + out.join('\n'));
+})();
