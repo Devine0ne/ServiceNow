@@ -1,0 +1,255 @@
+var ROOT_TABLE = 'task';
+var results = [];
+
+var tablesToSearch = getTableHierarchy(ROOT_TABLE);
+
+if (tablesToSearch.length > 0) {
+    var dictionaryEntryGr = getScopedDictionaryEntries();
+
+    while (dictionaryEntryGr.next()) {
+        var tableName = dictionaryEntryGr.getValue('name') || '';
+        var fieldName = dictionaryEntryGr.getValue('element') || '';
+
+        if (
+            tablesToSearch.indexOf(tableName) !== -1 &&
+            !isFieldInherited(tableName, fieldName)
+        ) {
+            results.push({
+                application: dictionaryEntryGr.getDisplayValue('sys_scope') || '',
+                app_scope: getApplicationScope(dictionaryEntryGr),
+                table: tableName,
+                name: fieldName,
+                label: dictionaryEntryGr.getValue('column_label') || '',
+                type: dictionaryEntryGr.getDisplayValue('internal_type') || '',
+                referenceTable: dictionaryEntryGr.getValue('reference') || '',
+                refQual: getReferenceQualifier(dictionaryEntryGr),
+                isInherited: false,
+                recordsPopulated: getPopulatedFieldCount(tableName, fieldName)
+            });
+        }
+    }
+
+    if (results.length > 0) {
+        var csv = convertJsonToCsv(results);
+
+        if (csv) {
+            var incidentGr = createIncident();
+
+            if (incidentGr && incidentGr.isValidRecord()) {
+                new GlideSysAttachment().write(
+                    incidentGr,
+                    'CustomCMDBFields.csv',
+                    'text/csv',
+                    csv
+                );
+            }
+        }
+    }
+}
+
+gs.info(JSON.stringify(results));
+
+
+/**
+Returns the root table and all tables extending it.
+ */
+function getTableHierarchy(rootTableName) {
+    var tables = [rootTableName];
+    var hierarchyTables;
+
+    if (typeof TableUtils !== 'undefined') {
+        hierarchyTables = new TableUtils(rootTableName).getTableExtensions();
+    } else if (typeof GlideTableHierarchy !== 'undefined') {
+        hierarchyTables = new GlideTableHierarchy(rootTableName).getTables();
+    }
+
+    if (!hierarchyTables) {
+        return tables;
+    }
+
+    /*
+TableUtils and GlideTableHierarchy can return Java collections,
+so convert the result to a native JavaScript array.
+     */
+    var extensionTables = new ArrayUtil().convertArray(hierarchyTables);
+
+    for (var i = 0; i < extensionTables.length; i++) {
+        var tableName = String(extensionTables[i]);
+
+        if (tables.indexOf(tableName) === -1) {
+            tables.push(tableName);
+        }
+    }
+
+    return tables;
+}
+
+
+/**
+Finds custom dictionary entries created either in the global scope with
+a u_ prefix or in the specified scoped application.
+ */
+function getScopedDictionaryEntries() {
+    var dictionaryEntryGr = new GlideRecord('sys_dictionary');
+
+    var customFieldQuery = dictionaryEntryGr.addQuery(
+        'element',
+        'STARTSWITH',
+        'u_'
+    );
+
+    customFieldQuery.addOrCondition(
+        'sys_scope.scope',
+        'STARTSWITH',
+        'x_thffl'
+    );
+
+    dictionaryEntryGr.addQuery('name', 'NOT LIKE', 'var__m');
+    dictionaryEntryGr.addNotNullQuery('element');
+    dictionaryEntryGr.orderBy('name');
+    dictionaryEntryGr.orderBy('element');
+    dictionaryEntryGr.query();
+
+    return dictionaryEntryGr;
+}
+
+
+function getApplicationScope(dictionaryEntryGr) {
+    var scopeGr = dictionaryEntryGr.getElement('sys_scope').getRefRecord();
+
+    if (scopeGr && scopeGr.isValidRecord()) {
+        return scopeGr.getValue('scope') || '';
+    }
+
+    return '';
+}
+
+
+/**
+Gets the reference qualifier stored on the dictionary entry.
+ */
+function getReferenceQualifier(dictionaryEntryGr) {
+    if (dictionaryEntryGr.isValidField('reference_qual')) {
+        return dictionaryEntryGr.getValue('reference_qual') || '';
+    }
+
+    if (dictionaryEntryGr.isValidField('reference_qual_condition')) {
+        return dictionaryEntryGr.getValue('reference_qual_condition') || '';
+    }
+
+    return '';
+}
+
+
+function isFieldInherited(tableName, fieldName) {
+    var tableDescriptor = GlideTableDescriptor.get(tableName);
+
+    if (!tableDescriptor) {
+        return false;
+    }
+
+    var elementDescriptor =
+        tableDescriptor.getElementDescriptor(fieldName);
+
+    return elementDescriptor &&
+        !elementDescriptor.isFirstTableName();
+}
+
+
+/**
+Counts records returned when querying the specified table where the field
+is populated. No groupBy is required for a total aggregate count.
+ */
+function getPopulatedFieldCount(tableName, fieldName) {
+    var targetGa = new GlideAggregate(tableName);
+
+    if (!targetGa.isValidField(fieldName)) {
+        return 0;
+    }
+
+    targetGa.addNotNullQuery(fieldName);
+    targetGa.addAggregate('COUNT');
+    targetGa.query();
+
+    if (targetGa.next()) {
+        return parseInt(targetGa.getAggregate('COUNT'), 10) || 0;
+    }
+
+    return 0;
+}
+
+
+function convertJsonToCsv(jsonData) {
+    if (!jsonData || jsonData.length === 0) {
+        return '';
+    }
+
+    var fieldNames = [];
+
+    for (var fieldName in jsonData[0]) {
+        if (jsonData[0].hasOwnProperty(fieldName)) {
+            fieldNames.push(fieldName);
+        }
+    }
+
+    var rows = [];
+    var header = [];
+
+    for (var i = 0; i < fieldNames.length; i++) {
+        header.push(escapeCsvValue(fieldNames[i]));
+    }
+
+    rows.push(header.join(','));
+
+    for (var rowIndex = 0; rowIndex < jsonData.length; rowIndex++) {
+        var row = [];
+
+        for (
+            var fieldIndex = 0;
+            fieldIndex < fieldNames.length;
+            fieldIndex++
+        ) {
+            row.push(
+                escapeCsvValue(
+                    jsonData[rowIndex][fieldNames[fieldIndex]]
+                )
+            );
+        }
+
+        rows.push(row.join(','));
+    }
+
+    return rows.join('\r\n');
+}
+
+
+function escapeCsvValue(value) {
+    if (value === null || typeof value === 'undefined') {
+        value = '';
+    }
+
+    value = String(value);
+
+    return '"' + value.replace(/"/g, '""') + '"';
+}
+
+
+function createIncident() {
+    var incidentGr = new GlideRecord('incident');
+
+    incidentGr.initialize();
+    incidentGr.setValue(
+        'short_description',
+        'Custom Incident field analysis attachment'
+    );
+    incidentGr.setValue('assigned_to', gs.getUserID());
+
+    var incidentSysId = incidentGr.insert();
+
+    if (!incidentSysId) {
+        gs.error('Unable to create incident for the incident field attachment.');
+        return null;
+    }
+
+    return incidentGr;
+}
