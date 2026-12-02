@@ -1,0 +1,146 @@
+/*
+ * Scheduled Data Import – Component Inventory
+ * Lists: Scheduled Import -> Data Source -> Import Set Table -> Transform Maps
+ *        -> Field Maps -> Transform Scripts, plus child (chained) scheduled imports.
+ * Read-only: makes no changes.
+ */
+var JOB = 'My Scheduled Import';   // name OR sys_id of the scheduled_import_set record
+var SHOW_SCRIPTS = false;          // true = print script bodies (can be long)
+
+(function () {
+    var out = [];
+    function p(indent, txt) { out.push(new Array(indent + 1).join('    ') + txt); }
+    function val(gr, f) {
+        if (!gr.isValidField(f)) return '';
+        var d = gr.getDisplayValue(f);
+        return d ? d : '';
+    }
+    function line(indent, gr, label, f) {
+        var v = val(gr, f);
+        if (v !== '') p(indent, label + ': ' + v);
+    }
+    function script(indent, gr, label, f) {
+        if (!gr.isValidField(f)) return;
+        var s = gr.getValue(f);
+        if (!s || !s.trim()) return;
+        if (SHOW_SCRIPTS) {
+            p(indent, label + ':');
+            s.split('\n').forEach(function (l) { p(indent + 1, '| ' + l); });
+        } else {
+            p(indent, label + ': [' + s.split('\n').length + ' lines]');
+        }
+    }
+
+    function findJob(id) {
+        var gr = new GlideRecord('scheduled_import_set');
+        if (gr.get(id)) return gr;
+        gr = new GlideRecord('scheduled_import_set');
+        gr.addQuery('name', id);
+        gr.query();
+        return gr.next() ? gr : null;
+    }
+
+    function dumpTransformMaps(indent, importTable) {
+        var tm = new GlideRecord('sys_transform_map');
+        tm.addQuery('source_table', importTable);
+        tm.orderBy('order');
+        tm.query();
+        if (!tm.hasNext()) { p(indent, '(no transform maps found for ' + importTable + ')'); return; }
+
+        while (tm.next()) {
+            p(indent, 'TRANSFORM MAP: ' + tm.getValue('name') + '  [' + tm.getUniqueValue() + ']');
+            line(indent + 1, tm, 'Target table', 'target_table');
+            line(indent + 1, tm, 'Active', 'active');
+            line(indent + 1, tm, 'Order', 'order');
+            line(indent + 1, tm, 'Run business rules', 'run_business_rules');
+            line(indent + 1, tm, 'Enforce mandatory fields', 'enforce_mandatory_fields');
+            line(indent + 1, tm, 'Copy empty fields', 'copy_empty_fields');
+            line(indent + 1, tm, 'Run script', 'run_script');
+            script(indent + 1, tm, 'Transform map script', 'script');
+
+            // Field maps
+            var fm = new GlideRecord('sys_transform_entry');
+            fm.addQuery('map', tm.getUniqueValue());
+            fm.orderBy('target_field');
+            fm.query();
+            p(indent + 1, 'FIELD MAPS (' + fm.getRowCount() + '):');
+            while (fm.next()) {
+                var src = fm.getValue('use_source_script') == '1' ? '[source script]' : fm.getValue('source_field');
+                var flags = [];
+                if (fm.getValue('coalesce') == '1') flags.push('COALESCE');
+                if (fm.getValue('choice_action')) flags.push('choice=' + fm.getValue('choice_action'));
+                if (fm.getValue('reference_value_field')) flags.push('ref field=' + fm.getValue('reference_value_field'));
+                p(indent + 2, src + '  ->  ' + fm.getValue('target_field') + (flags.length ? '   (' + flags.join(', ') + ')' : ''));
+                if (fm.getValue('use_source_script') == '1') script(indent + 3, fm, 'Source script', 'source_script');
+            }
+
+            // Transform scripts (onStart, onBefore, onAfter, onComplete, etc.)
+            var ts = new GlideRecord('sys_transform_script');
+            ts.addQuery('map', tm.getUniqueValue());
+            ts.orderBy('when');
+            ts.orderBy('order');
+            ts.query();
+            p(indent + 1, 'TRANSFORM SCRIPTS (' + ts.getRowCount() + '):');
+            while (ts.next()) {
+                p(indent + 2, ts.getValue('when') + '  (order ' + ts.getValue('order') + ', active=' + ts.getValue('active') + ')  [' + ts.getUniqueValue() + ']');
+                script(indent + 3, ts, 'Script', 'script');
+            }
+        }
+    }
+
+    function dumpDataSource(indent, dsId) {
+        var ds = new GlideRecord('sys_data_source');
+        if (!dsId || !ds.get(dsId)) { p(indent, '(no data source)'); return; }
+
+        p(indent, 'DATA SOURCE: ' + ds.getValue('name') + '  [' + ds.getUniqueValue() + ']');
+        ['type', 'format', 'file_retrieval_method', 'file_path', 'connection_url',
+         'jdbc_connection', 'connection', 'mid_server', 'use_mid_server', 'query',
+         'table_name', 'sql_statement', 'header_row', 'sheet_number',
+         'request_action', 'http_method'].forEach(function (f) {
+            line(indent + 1, ds, f, f);
+        });
+        script(indent + 1, ds, 'Data loader script', 'data_loader');
+
+        var ist = ds.getValue('import_set_table_name');
+        p(indent + 1, 'IMPORT SET TABLE: ' + ist + '  (label: ' + val(ds, 'import_set_table_label') + ')');
+
+        // Robust Import Set Transformer (newer releases)
+        if (GlideTableDescriptor.isValid('sys_robust_import_set_transformer') && ds.isValidField('robust_import_set_transformer')) {
+            line(indent + 1, ds, 'Robust transformer', 'robust_import_set_transformer');
+        }
+
+        dumpTransformMaps(indent + 1, ist);
+    }
+
+    function dumpJob(indent, job, seen) {
+        if (seen[job.getUniqueValue()]) { p(indent, '(loop detected – already listed ' + job.getValue('name') + ')'); return; }
+        seen[job.getUniqueValue()] = true;
+
+        p(indent, 'SCHEDULED IMPORT: ' + job.getValue('name') + '  [' + job.getUniqueValue() + ']');
+        ['active', 'run_type', 'run_dayofweek', 'run_dayofmonth', 'run_time', 'run_period',
+         'run_start', 'run_as', 'parent', 'condition', 'concurrent_import'].forEach(function (f) {
+            line(indent + 1, job, f, f);
+        });
+        script(indent + 1, job, 'Conditional script', 'condition');
+        script(indent + 1, job, 'Pre-script', 'pre_script');
+        script(indent + 1, job, 'Post-script', 'post_script');
+
+        dumpDataSource(indent + 1, job.getValue('data_source'));
+
+        // Child scheduled imports ("Execute after" this job)
+        var child = new GlideRecord('scheduled_import_set');
+        child.addQuery('parent', job.getUniqueValue());
+        child.orderBy('name');
+        child.query();
+        if (child.hasNext()) {
+            p(indent + 1, 'CHILD SCHEDULED IMPORTS (run after this job):');
+            while (child.next()) dumpJob(indent + 2, child, seen);
+        }
+    }
+
+    var job = findJob(JOB);
+    if (!job) { gs.print('Scheduled import not found: ' + JOB); return; }
+
+    dumpJob(0, job, {});
+    gs.print('\n' + out.join('\n'));
+})();
