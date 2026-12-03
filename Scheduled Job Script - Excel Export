@@ -11,7 +11,7 @@
  * Read-only apart from adding the attachment.
  * Run in: System Definition -> Scripts - Background (global scope)
  */
-var JOB = 'My Scheduled Import';   // name OR sys_id of the scheduled_import_set record
+var JOB = 'SCOM AIX Servers';   // name OR sys_id of the scheduled_import_set record
 var INCLUDE_SCRIPTS = true;        // false = leave script bodies out (just "Yes" if present)
 
 (function () {
@@ -24,7 +24,7 @@ var INCLUDE_SCRIPTS = true;        // false = leave script bodies out (just "Yes
         'Data Sources': [['Name', 'Sys ID', 'Used By Scheduled Import', 'Type', 'Format',
             'File Retrieval Method', 'File Path', 'Connection URL', 'JDBC Connection', 'Connection',
             'MID Server', 'Query', 'Table Name', 'SQL Statement', 'Header Row', 'Sheet Number',
-            'Import Set Table', 'Import Set Table Label', 'Data Loader Script']],
+            'Import Set Table', 'Import Set Table Label', 'Data Loader Script', 'User Name', 'Server']],
         'Transform Maps': [['Name', 'Sys ID', 'Data Source', 'Source Table', 'Target Table', 'Active',
             'Order', 'Run Business Rules', 'Enforce Mandatory Fields', 'Copy Empty Fields',
             'Run Script', 'Script']],
@@ -107,7 +107,7 @@ var INCLUDE_SCRIPTS = true;        // false = leave script bodies out (just "Yes
             v(ds, 'file_retrieval_method'), v(ds, 'file_path'), v(ds, 'connection_url'),
             v(ds, 'jdbc_connection'), v(ds, 'connection'), v(ds, 'mid_server'), v(ds, 'query'),
             v(ds, 'table_name'), v(ds, 'sql_statement'), v(ds, 'header_row'), v(ds, 'sheet_number'),
-            ist, v(ds, 'import_set_table_label'), s(ds, 'data_loader')]);
+            ist, v(ds, 'import_set_table_label'), s(ds, 'data_loader'), s(ds, 'scp_user_name'), s(ds, 'scp_server')]);
 
         doTransformMaps(ist, ds.getValue('name'));
     }
