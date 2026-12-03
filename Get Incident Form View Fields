@@ -1,0 +1,57 @@
+// Background Script – form fields by view (output: CSV to log)
+var TABLE = 'incident';
+
+var tmpl = new GlideRecord(TABLE);
+function label(el, type) {
+  if (type != 'field' || !el) return '';
+  try { var e = tmpl.getElement(el); return e ? e.getLabel() : ''; } catch (x) { return ''; }
+}
+function q(s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; }
+
+var out = ['view,view_title,domain,section_order,section,field_order,element,label,type'];
+var seen = {};
+
+function dumpSection(sec, secPos) {
+  var el = new GlideRecord('sys_ui_element');
+  el.addQuery('sys_ui_section', sec.getUniqueValue());
+  el.orderBy('position');
+  el.query();
+  while (el.next()) {
+    var type = el.getValue('type') || 'field';   // field, .split, .begin_split, .end_split, formatter, list, annotation
+    out.push([
+      q(sec.view.name), q(sec.view.title),
+      q(sec.isValidField('sys_domain') ? sec.getDisplayValue('sys_domain') : ''),
+      secPos, q(sec.getValue('caption') || '(main)'),
+      el.getValue('position'), q(el.getValue('element')),
+      q(label(el.getValue('element'), type)), type
+    ].join(','));
+  }
+}
+
+// 1. Sections in form order (sys_ui_form -> sys_ui_form_section)
+var form = new GlideRecord('sys_ui_form');
+form.addQuery('name', TABLE);
+form.orderBy('view.name');
+form.query();
+while (form.next()) {
+  var fs = new GlideRecord('sys_ui_form_section');
+  fs.addQuery('sys_ui_form', form.getUniqueValue());
+  fs.orderBy('position');
+  fs.query();
+  while (fs.next()) {
+    var sec = fs.sys_ui_section.getRefRecord();
+    if (!sec.isValidRecord()) continue;
+    seen[sec.getUniqueValue()] = true;
+    dumpSection(sec, fs.getValue('position'));
+  }
+}
+
+// 2. Sections not attached to a form record (older layouts)
+var orphan = new GlideRecord('sys_ui_section');
+orphan.addQuery('name', TABLE);
+orphan.query();
+while (orphan.next()) {
+  if (!seen[orphan.getUniqueValue()]) dumpSection(orphan, 'n/a');
+}
+
+gs.print('\n' + out.join('\n'));
