@@ -1,0 +1,189 @@
+/*
+ * Scheduled Data Import – Component Inventory (Excel export, one tab per object type)
+ *
+ * Tabs: Scheduled Imports | Data Sources | Transform Maps | Field Maps | Transform Scripts
+ * Follows child ("Execute after") scheduled imports.
+ *
+ * Output: an Excel workbook (XML Spreadsheet 2003 format, .xls) attached to the
+ * top-level Scheduled Import record. The download link is printed when it finishes.
+ * Excel may warn that the "file format and extension don't match" - click Yes to open.
+ *
+ * Read-only apart from adding the attachment.
+ * Run in: System Definition -> Scripts - Background (global scope)
+ */
+var JOB = 'My Scheduled Import';   // name OR sys_id of the scheduled_import_set record
+var INCLUDE_SCRIPTS = true;        // false = leave script bodies out (just "Yes" if present)
+
+(function () {
+    var MAX_CELL = 32000; // Excel cell limit is 32,767 characters
+
+    var sheets = {
+        'Scheduled Imports': [['Level', 'Name', 'Sys ID', 'Parent (Execute after)', 'Active', 'Run Type',
+            'Day of Week', 'Day of Month', 'Run Time', 'Repeat Interval', 'Starting', 'Run As',
+            'Data Source', 'Conditional', 'Condition Script', 'Pre-script', 'Post-script']],
+        'Data Sources': [['Name', 'Sys ID', 'Used By Scheduled Import', 'Type', 'Format',
+            'File Retrieval Method', 'File Path', 'Connection URL', 'JDBC Connection', 'Connection',
+            'MID Server', 'Query', 'Table Name', 'SQL Statement', 'Header Row', 'Sheet Number',
+            'Import Set Table', 'Import Set Table Label', 'Data Loader Script']],
+        'Transform Maps': [['Name', 'Sys ID', 'Data Source', 'Source Table', 'Target Table', 'Active',
+            'Order', 'Run Business Rules', 'Enforce Mandatory Fields', 'Copy Empty Fields',
+            'Run Script', 'Script']],
+        'Field Maps': [['Transform Map', 'Source Field', 'Target Field', 'Coalesce', 'Use Source Script',
+            'Source Script', 'Choice Action', 'Referenced Value Field', 'Date Format', 'Sys ID']],
+        'Transform Scripts': [['Transform Map', 'When', 'Order', 'Active', 'Script', 'Sys ID']]
+    };
+
+    function v(gr, f) {
+        if (!gr.isValidField(f)) return '';
+        return gr.getDisplayValue(f) || '';
+    }
+    function s(gr, f) {
+        if (!gr.isValidField(f)) return '';
+        var txt = gr.getValue(f) || '';
+        if (!txt.trim()) return '';
+        if (!INCLUDE_SCRIPTS) return 'Yes';
+        return txt.length > MAX_CELL ? txt.substring(0, MAX_CELL) + '\n...[truncated]' : txt;
+    }
+    function add(sheet, row) { sheets[sheet].push(row); }
+
+    var seenJobs = {}, seenDs = {}, seenMaps = {};
+
+    function findJob(id) {
+        var gr = new GlideRecord('scheduled_import_set');
+        if (gr.get(id)) return gr;
+        gr = new GlideRecord('scheduled_import_set');
+        gr.addQuery('name', id);
+        gr.query();
+        return gr.next() ? gr : null;
+    }
+
+    function doTransformMaps(importTable, dsName) {
+        var tm = new GlideRecord('sys_transform_map');
+        tm.addQuery('source_table', importTable);
+        tm.orderBy('order');
+        tm.query();
+        while (tm.next()) {
+            var mapId = tm.getUniqueValue();
+            if (seenMaps[mapId]) continue;
+            seenMaps[mapId] = true;
+            var mapName = tm.getValue('name');
+
+            add('Transform Maps', [mapName, mapId, dsName, v(tm, 'source_table'), v(tm, 'target_table'),
+                v(tm, 'active'), v(tm, 'order'), v(tm, 'run_business_rules'), v(tm, 'enforce_mandatory_fields'),
+                v(tm, 'copy_empty_fields'), v(tm, 'run_script'), s(tm, 'script')]);
+
+            var fm = new GlideRecord('sys_transform_entry');
+            fm.addQuery('map', mapId);
+            fm.orderBy('target_field');
+            fm.query();
+            while (fm.next()) {
+                add('Field Maps', [mapName, fm.getValue('source_field') || '', fm.getValue('target_field') || '',
+                    v(fm, 'coalesce'), v(fm, 'use_source_script'),
+                    fm.getValue('use_source_script') == '1' ? s(fm, 'source_script') : '',
+                    v(fm, 'choice_action'), v(fm, 'reference_value_field'), v(fm, 'date_format'),
+                    fm.getUniqueValue()]);
+            }
+
+            var ts = new GlideRecord('sys_transform_script');
+            ts.addQuery('map', mapId);
+            ts.orderBy('when');
+            ts.orderBy('order');
+            ts.query();
+            while (ts.next()) {
+                add('Transform Scripts', [mapName, v(ts, 'when'), v(ts, 'order'), v(ts, 'active'),
+                    s(ts, 'script'), ts.getUniqueValue()]);
+            }
+        }
+    }
+
+    function doDataSource(dsId, jobName) {
+        var ds = new GlideRecord('sys_data_source');
+        if (!dsId || !ds.get(dsId)) return;
+        if (seenDs[dsId]) return;
+        seenDs[dsId] = true;
+
+        var ist = ds.getValue('import_set_table_name');
+        add('Data Sources', [ds.getValue('name'), dsId, jobName, v(ds, 'type'), v(ds, 'format'),
+            v(ds, 'file_retrieval_method'), v(ds, 'file_path'), v(ds, 'connection_url'),
+            v(ds, 'jdbc_connection'), v(ds, 'connection'), v(ds, 'mid_server'), v(ds, 'query'),
+            v(ds, 'table_name'), v(ds, 'sql_statement'), v(ds, 'header_row'), v(ds, 'sheet_number'),
+            ist, v(ds, 'import_set_table_label'), s(ds, 'data_loader')]);
+
+        doTransformMaps(ist, ds.getValue('name'));
+    }
+
+    function doJob(job, level) {
+        var id = job.getUniqueValue();
+        if (seenJobs[id]) return;
+        seenJobs[id] = true;
+
+        add('Scheduled Imports', [String(level), job.getValue('name'), id, v(job, 'parent'), v(job, 'active'),
+            v(job, 'run_type'), v(job, 'run_dayofweek'), v(job, 'run_dayofmonth'), v(job, 'run_time'),
+            v(job, 'run_period'), v(job, 'run_start'), v(job, 'run_as'), v(job, 'data_source'),
+            v(job, 'conditional'), s(job, 'condition'), s(job, 'pre_script'), s(job, 'post_script')]);
+
+        doDataSource(job.getValue('data_source'), job.getValue('name'));
+
+        var child = new GlideRecord('scheduled_import_set');
+        child.addQuery('parent', id);
+        child.orderBy('name');
+        child.query();
+        while (child.next()) doJob(child, level + 1);
+    }
+
+    // ---------- Excel (XML Spreadsheet 2003) builder ----------
+    function esc(x) {
+        return String(x === null || x === undefined ? '' : x)
+            .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '')
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/\r\n|\r|\n/g, '&#10;');
+    }
+    function buildWorkbook() {
+        var x = [];
+        x.push('<?xml version="1.0" encoding="UTF-8"?>');
+        x.push('<?mso-application progid="Excel.Sheet"?>');
+        x.push('<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" ' +
+            'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">');
+        x.push('<Styles>' +
+            '<Style ss:ID="hdr"><Font ss:Bold="1"/><Interior ss:Color="#D9E1F2" ss:Pattern="Solid"/></Style>' +
+            '<Style ss:ID="txt"><Alignment ss:Vertical="Top"/></Style>' +
+            '</Styles>');
+        for (var name in sheets) {
+            var rows = sheets[name];
+            x.push('<Worksheet ss:Name="' + esc(name) + '"><Table>');
+            for (var c = 0; c < rows[0].length; c++) x.push('<Column ss:Width="140"/>');
+            for (var r = 0; r < rows.length; r++) {
+                var style = r === 0 ? 'hdr' : 'txt';
+                x.push('<Row>');
+                for (var k = 0; k < rows[r].length; k++) {
+                    x.push('<Cell ss:StyleID="' + style + '"><Data ss:Type="String">' + esc(rows[r][k]) + '</Data></Cell>');
+                }
+                x.push('</Row>');
+            }
+            x.push('</Table>' +
+                '<WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">' +
+                '<FreezePanes/><FrozenNoSplit/><SplitHorizontal>1</SplitHorizontal>' +
+                '<TopRowBottomPane>1</TopRowBottomPane><ActivePane>2</ActivePane>' +
+                '</WorksheetOptions></Worksheet>');
+        }
+        x.push('</Workbook>');
+        return x.join('\n');
+    }
+
+    // ---------- Run ----------
+    var job = findJob(JOB);
+    if (!job) { gs.print('Scheduled import not found: ' + JOB); return; }
+
+    doJob(job, 0);
+
+    var safeName = job.getValue('name').replace(/[^A-Za-z0-9_\-]+/g, '_');
+    var fileName = 'Import_Inventory_' + safeName + '_' +
+        new GlideDateTime().getLocalDate().getValue() + '.xls';
+
+    var attId = new GlideSysAttachment().write(job, fileName, 'application/vnd.ms-excel', buildWorkbook());
+
+    for (var n in sheets) gs.print(n + ': ' + (sheets[n].length - 1) + ' row(s)');
+    gs.print('Attached "' + fileName + '" to scheduled import "' + job.getValue('name') + '"');
+    gs.print('Download: ' + gs.getProperty('glide.servlet.uri') + 'sys_attachment.do?sys_id=' + attId);
+})();
