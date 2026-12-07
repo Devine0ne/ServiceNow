@@ -1,0 +1,446 @@
+/*
+ * CUSTOM FIELD DEPENDENCY AUDIT
+ * ------------------------------------------------------------------
+ * 1. Finds every custom field (u_) on the base table(s), including
+ *    fields inherited from parent tables (incident -> task) and fields
+ *    on child tables.
+ * 2. For each field, finds every artifact that references it:
+ *    Business Rules, Client Scripts, UI Policies (+ actions), Data Policies
+ *    (+ rules), UI Actions, ACLs, Dictionary Overrides, Dictionary dependencies
+ *    (ref quals / dependent fields / calculations / defaults), Choices,
+ *    Form + List layouts, Notifications, Reports, Transform Map entries,
+ *    Script Includes, Scheduled Jobs, Email Scripts, Script Actions,
+ *    Workflow activities / Flow steps.
+ * 3. Attaches two CSVs to a new (closed) audit incident:
+ *    - Audit_Custom_Field_Inventory.csv     one row per field + dependency counts
+ *    - Audit_Custom_Field_Dependencies.csv  one row per field <-> artifact pair
+ *
+ * Run as a Background Script (global scope). ES5-safe.
+ */
+
+// ==================================================================
+// CONFIGURATION
+// ==================================================================
+var CONFIG = {
+	baseTables: ["incident"],
+	includeParentTables: true,   // incident -> task (catches inherited custom fields)
+	includeChildTables: true,    // tables that extend incident
+	fieldPrefixes: ["u_"],       // what counts as a "custom field" (add "x_" to include scoped-app fields)
+	includeChoices: true,        // one row per active choice value (can be noisy)
+	includeWorkflowValues: true, // sys_variable_value scan - can be slow on large instances
+	attachToIncident: true       // false = print to output only
+};
+
+
+// ==================================================================
+// HELPERS
+// ==================================================================
+function pushUnique(arr, val) {
+	if (arr.indexOf(val) === -1) { arr.push(val); }
+}
+
+function fillQuery(q, ctx) {
+	return String(q)
+		.split("<field>").join(ctx.field)
+		.split("<tables>").join(ctx.tables)
+		.split("<aclNames>").join(ctx.aclNames);
+}
+
+function val(gr, fieldName) {
+	return gr.isValidField(fieldName) ? String(gr.getValue(fieldName) || "") : "";
+}
+
+// Whole-word match so "u_type" does not match "u_type_code"
+function buildWordRegex(fieldName) {
+	return new RegExp("(^|[^A-Za-z0-9_])" + fieldName + "([^A-Za-z0-9_]|$)");
+}
+
+function matchesWholeWord(gr, fieldsToCheck, regex) {
+	var anyValid = false;
+	for (var i = 0; i < fieldsToCheck.length; i++) {
+		if (!gr.isValidField(fieldsToCheck[i])) { continue; }
+		anyValid = true;
+		if (regex.test(val(gr, fieldsToCheck[i]))) { return true; }
+	}
+	return !anyValid; // if none of the verify fields exist, don't drop the record
+}
+
+var updateXmlCache = {};
+function hasCustomerUpdate(updateName) {
+	if (!updateName) { return false; }
+	if (updateXmlCache.hasOwnProperty(updateName)) { return updateXmlCache[updateName]; }
+	var upd = new GlideRecord("sys_update_xml");
+	upd.addQuery("name", updateName);
+	upd.setLimit(1);
+	upd.query();
+	updateXmlCache[updateName] = upd.hasNext();
+	return updateXmlCache[updateName];
+}
+
+function isCustomerCustomized(gr) {
+	var el = val(gr, "element");
+	if (el.indexOf("u_") === 0 || el.indexOf("x_") === 0) { return "Yes (Custom Field)"; }
+	if (gr.isValidField("sys_scope")) {
+		var scopeName = String(gr.sys_scope.scope || "");
+		if (scopeName.indexOf("x_") === 0) { return "Yes (Custom Scope)"; }
+	}
+	if (!gr.isValidField("sys_update_name")) { return "Unknown"; }
+	if (hasCustomerUpdate(val(gr, "sys_update_name"))) { return "Yes (Customer Created/Modified)"; }
+	return "No (Pure OOTB)";
+}
+
+function getParentDocumentName(parentTable, parentSysId) {
+	if (!parentTable || !parentSysId) { return "Unknown Document Reference"; }
+	var parentGR = new GlideRecord(parentTable);
+	if (parentGR.get(parentSysId)) {
+		if (parentTable == "sys_hub_step_instance") {
+			var flowName = parentGR.isValidField("flow") ? parentGR.getDisplayValue("flow") : "";
+			return "Flow Step: " + (flowName ? flowName + " / " : "") + (val(parentGR, "title") || parentGR.getDisplayValue());
+		}
+		if (parentTable == "wf_activity") {
+			var wfName = parentGR.isValidField("workflow_version") ? parentGR.getDisplayValue("workflow_version") : "";
+			return "WF Activity: " + (wfName ? wfName + " / " : "") + (val(parentGR, "name") || parentGR.getDisplayValue());
+		}
+		return parentGR.getDisplayValue() || (parentTable + " (" + parentSysId + ")");
+	}
+	return "Orphaned Reference (" + parentTable + " / " + parentSysId + ")";
+}
+
+
+// ==================================================================
+// 1. BUILD TABLE SCOPE (incident + children + parents)
+// ==================================================================
+var scopeTables = [];
+for (var b = 0; b < CONFIG.baseTables.length; b++) {
+	var baseTable = CONFIG.baseTables[b];
+	pushUnique(scopeTables, baseTable);
+	try {
+		var tu = new TableUtils(baseTable);
+		if (CONFIG.includeChildTables) {
+			var ext = tu.getAllExtensions();
+			for (var e = 0; e < ext.size(); e++) { pushUnique(scopeTables, String(ext.get(e))); }
+		}
+		if (CONFIG.includeParentTables) {
+			var par = tu.getTables();
+			for (var p = 0; p < par.size(); p++) { pushUnique(scopeTables, String(par.get(p))); }
+		}
+	} catch (err) {
+		gs.print("Warning: hierarchy lookup failed for " + baseTable + " (" + err + ")");
+	}
+}
+gs.print("Table scope: " + scopeTables.join(", "));
+
+
+// ==================================================================
+// 2. DEPENDENCY SEARCH TARGETS
+//    Placeholders: <field>  <tables>  <aclNames>
+//    scope "table"  = artifact is bound to a table in scope (high confidence)
+//    scope "global" = matched on field name only; verify it's this table's field
+//    verifyFields   = whole-word check to drop substring false positives
+// ==================================================================
+var dependencyTargets = [
+	{ type: "Business Rule", table: "sys_script", nameField: "name", contextField: "collection", scope: "table",
+	  reason: "Script / Condition / Filter references field",
+	  query: "collectionIN<tables>^scriptCONTAINS<field>^ORconditionLIKE<field>^ORfilter_conditionLIKE<field>",
+	  verifyFields: ["script", "condition", "filter_condition"] },
+
+	{ type: "Client Script", table: "sys_script_client", nameField: "name", contextField: "table", scope: "table",
+	  reason: "onChange field / Script references field",
+	  query: "tableIN<tables>^field=<field>^ORscriptCONTAINS<field>",
+	  verifyFields: ["field", "script"] },
+
+	{ type: "UI Policy", table: "sys_ui_policy", nameField: "short_description", contextField: "table", scope: "table",
+	  reason: "Condition / Script references field",
+	  query: "tableIN<tables>^conditionsLIKE<field>^ORscript_trueCONTAINS<field>^ORscript_falseCONTAINS<field>",
+	  verifyFields: ["conditions", "script_true", "script_false"] },
+
+	{ type: "UI Policy Action", table: "sys_ui_policy_action", nameField: "ui_policy", contextField: "table", scope: "table",
+	  reason: "Sets mandatory / visible / read-only on field",
+	  query: "tableIN<tables>^field=<field>" },
+
+	{ type: "Data Policy", table: "sys_data_policy2", nameField: "short_description", contextField: "model_table", scope: "table",
+	  reason: "Condition references field",
+	  query: "model_tableIN<tables>^conditionsLIKE<field>",
+	  verifyFields: ["conditions"] },
+
+	{ type: "Data Policy Rule", table: "sys_data_policy_rule", nameField: "sys_data_policy", contextField: "table", scope: "table",
+	  reason: "Sets mandatory / read-only on field",
+	  query: "tableIN<tables>^field=<field>" },
+
+	{ type: "UI Action", table: "sys_ui_action", nameField: "name", contextField: "table", scope: "table",
+	  reason: "Script / Condition references field",
+	  query: "tableIN<tables>^scriptCONTAINS<field>^ORconditionLIKE<field>",
+	  verifyFields: ["script", "condition"] },
+
+	{ type: "ACL", table: "sys_security_acl", nameField: "name", scope: "table",
+	  reason: "Field-level ACL",
+	  query: "nameIN<aclNames>",
+	  contextFn: function(gr) { return val(gr, "name").split(".")[0]; } },
+
+	{ type: "ACL", table: "sys_security_acl", nameField: "name", scope: "table",
+	  reason: "ACL Script / Condition references field",
+	  query: "scriptCONTAINS<field>^ORconditionLIKE<field>",
+	  verifyFields: ["script", "condition"],
+	  contextFn: function(gr) { return val(gr, "name").split(".")[0]; },
+	  recordFilter: function(gr) { return scopeTables.indexOf(val(gr, "name").split(".")[0]) !== -1; } },
+
+	{ type: "Dictionary Override", table: "sys_dictionary_override", nameField: "element", contextField: "name", scope: "table",
+	  reason: "Override of field on child table",
+	  query: "nameIN<tables>^element=<field>" },
+
+	{ type: "Dictionary Dependency", table: "sys_dictionary", nameField: "element", contextField: "name", scope: "table",
+	  reason: "Other field's Ref Qual / Dependent On / Calculation / Default uses field",
+	  query: "nameIN<tables>^element!=<field>^reference_qualLIKE<field>^ORdependent_on_field=<field>^ORcalculationLIKE<field>^ORdefault_valueLIKE<field>",
+	  verifyFields: ["reference_qual", "dependent_on_field", "calculation", "default_value"] },
+
+	{ type: "Choice", table: "sys_choice", nameField: "label", contextField: "name", scope: "table", enabled: CONFIG.includeChoices,
+	  reason: "Choice value for field",
+	  query: "nameIN<tables>^element=<field>^inactive=false" },
+
+	{ type: "Form Layout", table: "sys_ui_element", nameField: "sys_ui_section", scope: "table",
+	  reason: "Field placed on form section",
+	  query: "sys_ui_section.nameIN<tables>^element=<field>",
+	  contextFn: function(gr) { return String(gr.sys_ui_section.name || ""); } },
+
+	{ type: "List Layout", table: "sys_ui_list_element", nameField: "list_id", scope: "table",
+	  reason: "Field shown as list column",
+	  query: "list_id.nameIN<tables>^element=<field>",
+	  contextFn: function(gr) { return String(gr.list_id.name || ""); } },
+
+	{ type: "Notification", table: "sysevent_email_action", nameField: "name", contextField: "collection", scope: "table",
+	  reason: "Condition / Subject / Body references field",
+	  query: "collectionIN<tables>^conditionLIKE<field>^ORadvanced_conditionCONTAINS<field>^ORsubjectLIKE<field>^ORmessage_htmlLIKE<field>",
+	  verifyFields: ["condition", "advanced_condition", "subject", "message_html"] },
+
+	{ type: "Report", table: "sys_report", nameField: "title", contextField: "table", scope: "table",
+	  reason: "Filter / Group By / Columns use field",
+	  query: "tableIN<tables>^filterLIKE<field>^ORfieldLIKE<field>^ORfield_listLIKE<field>",
+	  verifyFields: ["filter", "field", "field_list"] },
+
+	{ type: "Transform Map Entry", table: "sys_transform_entry", nameField: "map", contextField: "target_table", scope: "table",
+	  reason: "Import maps into field",
+	  query: "target_tableIN<tables>^target_field=<field>" },
+
+	{ type: "Script Include", table: "sys_script_include", nameField: "name", scope: "global",
+	  reason: "Script references field name",
+	  query: "scriptCONTAINS<field>", verifyFields: ["script"] },
+
+	{ type: "Scheduled Job", table: "sysauto_script", nameField: "name", scope: "global",
+	  reason: "Script references field name",
+	  query: "scriptCONTAINS<field>", verifyFields: ["script"] },
+
+	{ type: "Email Script", table: "sys_script_email", nameField: "name", scope: "global",
+	  reason: "Mail script references field name",
+	  query: "scriptCONTAINS<field>", verifyFields: ["script"] },
+
+	{ type: "Script Action", table: "sysevent_script_action", nameField: "name", scope: "global",
+	  reason: "Event script references field name",
+	  query: "scriptCONTAINS<field>", verifyFields: ["script"] },
+
+	{ type: "Workflow / Flow", table: "sys_variable_value", scope: "global", enabled: CONFIG.includeWorkflowValues,
+	  reason: "Activity / Flow step input references field name",
+	  query: "valueCONTAINS<field>^document=wf_activity^ORdocument=sys_hub_step_instance",
+	  verifyFields: ["value"],
+	  nameFn: function(gr) { return getParentDocumentName(val(gr, "document"), val(gr, "document_key")); },
+	  contextFn: function(gr) { return val(gr, "document"); } }
+];
+
+
+// ==================================================================
+// 3. FIND CUSTOM FIELDS
+// ==================================================================
+function getCustomFields() {
+	var prefixClauses = [];
+	for (var i = 0; i < CONFIG.fieldPrefixes.length; i++) {
+		prefixClauses.push("elementSTARTSWITH" + CONFIG.fieldPrefixes[i]);
+	}
+	var fields = [];
+	var dict = new GlideRecord("sys_dictionary");
+	dict.addEncodedQuery("nameIN" + scopeTables.join(",") + "^" + prefixClauses.join("^OR"));
+	dict.orderBy("name");
+	dict.orderBy("element");
+	dict.query();
+	while (dict.next()) {
+		fields.push({
+			table: val(dict, "name"),
+			element: val(dict, "element"),
+			label: val(dict, "column_label"),
+			type: val(dict, "internal_type"),
+			reference: val(dict, "reference"),
+			active: val(dict, "active"),
+			sysId: dict.getUniqueValue(),
+			createdOn: val(dict, "sys_created_on"),
+			createdBy: val(dict, "sys_created_by")
+		});
+	}
+	return fields;
+}
+
+
+// ==================================================================
+// 4. FIND DEPENDENCIES FOR ONE FIELD
+// ==================================================================
+function getArtifactName(gr, target) {
+	if (target.nameFn) { return target.nameFn(gr); }
+	if (target.nameField && gr.isValidField(target.nameField)) {
+		var dv = gr.getDisplayValue(target.nameField);
+		if (dv) { return String(dv); }
+	}
+	return gr.getDisplayValue() || ("Unknown Name/SysID: " + gr.getUniqueValue());
+}
+
+function getContextTable(gr, target) {
+	if (target.contextFn) { return target.contextFn(gr); }
+	return target.contextField ? val(gr, target.contextField) : "";
+}
+
+function findDependencies(field) {
+	var ctx = {
+		field: field.element,
+		tables: scopeTables.join(","),
+		aclNames: scopeTables.map(function(t) { return t + "." + field.element; }).join(",")
+	};
+	var wordRegex = buildWordRegex(field.element);
+	var dedupe = {};
+	var order = [];
+
+	for (var i = 0; i < dependencyTargets.length; i++) {
+		var target = dependencyTargets[i];
+		if (target.enabled === false) { continue; }
+
+		var gr = new GlideRecord(target.table);
+		if (!gr.isValid()) { continue; } // table not present on this instance
+		gr.addEncodedQuery(fillQuery(target.query, ctx));
+		gr.query();
+
+		while (gr.next()) {
+			if (target.verifyFields && !matchesWholeWord(gr, target.verifyFields, wordRegex)) { continue; }
+			if (target.recordFilter && !target.recordFilter(gr)) { continue; }
+
+			var key = target.table + "_" + gr.getUniqueValue();
+			if (dedupe[key]) {
+				if (dedupe[key]["Match Reason"].indexOf(target.reason) === -1) {
+					dedupe[key]["Match Reason"] += " | " + target.reason;
+				}
+				continue;
+			}
+
+			dedupe[key] = {
+				"Field Table": field.table,
+				"Field Name": field.element,
+				"Field Label": field.label,
+				"Field Type": field.type,
+				"Artifact Type": target.type,
+				"Artifact Name": getArtifactName(gr, target),
+				"Artifact Runs On Table": getContextTable(gr, target),
+				"Artifact Source Table": target.table,
+				"Match Reason": target.reason,
+				"Confidence": target.scope === "table" ? "Table-scoped" : "Field name match only - verify",
+				"Artifact Active": gr.isValidField("active") ? val(gr, "active") : "N/A",
+				"Artifact Custom/Modified": isCustomerCustomized(gr),
+				"Artifact Sys ID": gr.getUniqueValue(),
+				"Artifact Updated": val(gr, "sys_updated_on"),
+				"Artifact Updated By": val(gr, "sys_updated_by")
+			};
+			order.push(key);
+		}
+	}
+
+	var rows = [];
+	for (var k = 0; k < order.length; k++) { rows.push(dedupe[order[k]]); }
+	return rows;
+}
+
+
+// ==================================================================
+// 5. CSV + ATTACHMENT
+// ==================================================================
+function csvCell(v) {
+	if (v === null || v === undefined) { v = ""; }
+	return '"' + String(v).replace(/"/g, '""').replace(/\r?\n/g, " ") + '"';
+}
+
+function toCSV(rows) {
+	if (!rows.length) { return ""; }
+	var fields = Object.keys(rows[0]);
+	var lines = [fields.map(csvCell).join(",")];
+	for (var i = 0; i < rows.length; i++) {
+		var line = [];
+		for (var f = 0; f < fields.length; f++) { line.push(csvCell(rows[i][fields[f]])); }
+		lines.push(line.join(","));
+	}
+	return lines.join("\r\n");
+}
+
+function createAuditIncident() {
+	var inc = new GlideRecord("incident");
+	inc.initialize();
+	inc.short_description = "Custom Field Dependency Audit - " + CONFIG.baseTables.join(", ");
+	inc.assigned_to = gs.getUserID();
+	inc.state = "7"; // Closed
+	inc.close_code = "Solved (Permanently)";
+	inc.close_notes = "Audit host record. See attached CSVs for custom field inventory and dependencies.";
+	var id = inc.insert();
+	var host = new GlideRecord("incident");
+	host.get(id);
+	return host;
+}
+
+
+// ==================================================================
+// 6. RUN
+// ==================================================================
+function runCustomFieldAudit() {
+	var fields = getCustomFields();
+	gs.print("Custom fields found: " + fields.length);
+
+	var inventoryRows = [];
+	var dependencyRows = [];
+
+	for (var i = 0; i < fields.length; i++) {
+		var field = fields[i];
+		var deps = findDependencies(field);
+
+		// Summarise dependency counts by artifact type
+		var typeCounts = {};
+		for (var d = 0; d < deps.length; d++) {
+			var t = deps[d]["Artifact Type"];
+			typeCounts[t] = (typeCounts[t] || 0) + 1;
+			dependencyRows.push(deps[d]);
+		}
+		var summary = [];
+		for (var tk in typeCounts) {
+			if (typeCounts.hasOwnProperty(tk)) { summary.push(tk + ": " + typeCounts[tk]); }
+		}
+
+		inventoryRows.push({
+			"Field Table": field.table,
+			"Field Name": field.element,
+			"Field Label": field.label,
+			"Field Type": field.type,
+			"References Table": field.reference,
+			"Field Active": field.active,
+			"Created On": field.createdOn,
+			"Created By": field.createdBy,
+			"Total Dependencies": deps.length,
+			"Dependency Breakdown": summary.join(" | ") || "NONE - possibly unused",
+			"Dictionary Sys ID": field.sysId
+		});
+
+		gs.print("  " + field.table + "." + field.element + " -> " + deps.length + " dependencies");
+	}
+
+	if (CONFIG.attachToIncident && inventoryRows.length) {
+		var host = createAuditIncident();
+		var att = new GlideSysAttachment();
+		att.write(host, "Audit_Custom_Field_Inventory.csv", "text/csv", toCSV(inventoryRows));
+		if (dependencyRows.length) {
+			att.write(host, "Audit_Custom_Field_Dependencies.csv", "text/csv", toCSV(dependencyRows));
+		}
+		gs.print("Attached to " + host.number + ": " + inventoryRows.length + " fields, " + dependencyRows.length + " dependency rows.");
+	} else {
+		gs.print("Done: " + inventoryRows.length + " fields, " + dependencyRows.length + " dependency rows (not attached).");
+	}
+}
+
+runCustomFieldAudit();
