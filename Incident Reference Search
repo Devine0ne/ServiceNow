@@ -1,0 +1,218 @@
+// Exact target list of base CSDM search terms
+var baseCsdmTables = [
+	"incident" 
+];
+
+// 1. DYNAMICALLY BUILD EXPANDED TABLE HIERARCHY LIST
+var arrCsdmTables = [];
+for (var b = 0; b < baseCsdmTables.length; b++) {
+	var baseTable = baseCsdmTables[b];
+	if (arrCsdmTables.indexOf(baseTable) === -1) { arrCsdmTables.push(baseTable); }
+	
+	try {
+		var tableUtils = new TableUtils(baseTable);
+		var extensionsArrayList = tableUtils.getAllExtensions(); 
+		for (var e = 0; e < extensionsArrayList.size(); e++) {
+			var extTable = String(extensionsArrayList.get(e));
+			if (arrCsdmTables.indexOf(extTable) === -1) { arrCsdmTables.push(extTable); }
+		}
+	} catch(err) {
+		gs.print("Warning: Hierarchy lookup failed for table: " + baseTable);
+	}
+}
+
+// 2. DEFINE SEARCH CONFIGURATIONS & ASSIGN EXPLICIT MATCH DESCRIPTORS
+var arrSearchTargets = [
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Runs On Table", "table" : "sys_script", "nameField": "name", "baseQuery" : "collection=<searchTerm>" },
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Script Contains Table String", "table" : "sys_script", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Condition Contains Table String", "table" : "sys_script", "nameField": "name", "baseQuery" : "conditionLIKE<searchTerm>^ORfilter_conditionLIKE<searchTerm>" },
+	
+	{ "name" : "Client Script Table or Script", "fileGroup": "Client_Scripts", "matchReason": "Table Context / Script Body Match", "table" : "sys_script_client", "nameField": "name", "baseQuery" : "table=<searchTerm>^ORscriptCONTAINS<searchTerm>" },
+	{ "name" : "Catalog Variable Reference", "fileGroup": "Catalog_Variables", "matchReason": "Reference Field Target Type Match", "table" : "item_option_new", "nameField": "name", "baseQuery" : "type=6^reference=<searchTerm>" }, 
+	{ "name" : "Script Include Contains", "fileGroup": "Script_Includes", "matchReason": "Script Body Content Match", "table" : "sys_script_include", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Reports Table Reported On", "fileGroup": "Reports", "matchReason": "Target Source Table Selection", "table" : "sys_report", "nameField": "title", "baseQuery" : "table=<searchTerm>" },
+	{ "name" : "Dictionary Reference or Table", "fileGroup": "Dictionary_Entries", "matchReason": "Reference Mapping / Field Definition", "table" : "sys_dictionary", "nameField": "element", "baseQuery" : "internal_type=reference^reference=<searchTerm>^ORname=<searchTerm>" },
+	{ "name" : "Dictionary Override Ref Qual", "fileGroup": "Dictionary_Overrides", "matchReason": "Reference Qualifier Query Modification", "table" : "sys_dictionary_override", "nameField": "name", "baseQuery" : "reference_qualLIKE<searchTerm>" },
+	{ "name" : "Scheduled Jobs Script Contains", "fileGroup": "Scheduled_Jobs", "matchReason": "Script Execution Body Match", "table" : "sysauto_script", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Email Scripts Contains", "fileGroup": "Email_Scripts", "matchReason": "Mail Script Body Content Match", "table" : "sys_script_email", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Database Views Tables", "fileGroup": "Database_Views", "matchReason": "View Join Component Member Table", "table" : "sys_db_view_table", "nameField": "variable_prefix", "baseQuery" : "table=<searchTerm>" }, 
+	{ "name" : "Transform Maps Source or Target", "fileGroup": "Transform_Maps", "matchReason": "Staging Source / Target Map Anchor", "table" : "sys_transform_map", "nameField": "name", "baseQuery" : "source_table=<searchTerm>^ORtarget_table=<searchTerm>" },
+	{ "name" : "Transform Entry Mapping", "fileGroup": "Transform_Entries", "matchReason": "Field Mapping / Event Script Target", "table" : "sys_transform_entry", "nameField": "sys_id", "baseQuery" : "source_fieldLIKE<searchTerm>^ORtarget_fieldLIKE<searchTerm>^ORconfiguration_scriptCONTAINS<searchTerm>" },
+	{ "name" : "Transform Script Contains", "fileGroup": "Transform_Scripts", "matchReason": "Map Event Script Body Match", "table" : "sys_transform_script", "nameField": "script_type", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Script Actions Contains", "fileGroup": "Script_Actions", "matchReason": "Event Handler Script Body Match", "table" : "sysevent_script_action", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Client Email Templates Match", "fileGroup": "Email_Templates", "matchReason": "Template Markup / Static Subject Reference", "table" : "sys_email_client_template", "nameField": "name", "baseQuery" : "subjectLIKE<searchTerm>^ORbodyLIKE<searchTerm>^ORbody_htmlLIKE<searchTerm>" },
+	{ "name" : "ACL Configuration Match", "fileGroup": "ACLs", "matchReason": "Secured Object / Access Script Condition Match", "table" : "sys_security_acl", "nameField": "sys_name", "baseQuery" : "nameLIKE<searchTerm>^ORscriptCONTAINS<searchTerm>^ORconditionLIKE<searchTerm>" },
+	{ "name" : "Workflow or Flow Scripts", "fileGroup": "Workflow_Flow_Scripts", "matchReason": "Workflow Canvas Activity / Flow Action Script Content", "table" : "sys_variable_value", "nameField": "DYNAMIC_DOCUMENT_LOOKUP", "baseQuery" : "valueCONTAINS<searchTerm>^document=wf_activity^ORdocument=sys_hub_step_instance" }
+];
+
+
+function setEncQuery(baseQuery, term){
+	return baseQuery.replaceAll("<searchTerm>", term);
+}
+
+
+function isCustomerCustomized(gr) {
+	if (!gr.isValidField('sys_created_by') || !gr.isValidField('sys_package')) { return "Unknown"; }
+	var createdBy = String(gr.getValue('sys_created_by'));
+	var updatedBy = String(gr.getValue('sys_updated_by'));
+	var packageName = gr.sys_package ? String(gr.sys_package.getDisplayValue()) : "";
+
+	var ootbUsers = ['admin', 'glide.sys', 'system', 'employee'];
+	if (packageName) {
+		var isOotbPackage = packageName.startsWith('Task') || packageName.startsWith('System') || packageName.indexOf('com.snc') === 0 || packageName.indexOf('sn_') === 0;
+		if (!isOotbPackage) { return "Yes (Custom Scope)"; }
+	}
+	if (ootbUsers.indexOf(createdBy) === -1 || ootbUsers.indexOf(updatedBy) === -1) { return "Yes (Modified OOTB)"; }
+	return "No (Pure OOTB)";
+}
+
+
+function getParentDocumentName(parentTable, parentSysId) {
+	if (!parentTable || !parentSysId) { return "Unknown Document References"; }
+	
+	var parentGR = new GlideRecord(parentTable);
+	if (parentGR.get(parentSysId)) {
+		if (parentTable == 'sys_hub_step_instance' && parentGR.isValidField('title')) {
+			return "Flow Step: " + parentGR.getValue('title');
+		}
+		if (parentTable == 'wf_activity' && parentGR.isValidField('name')) {
+			return "WF Activity: " + parentGR.getValue('name');
+		}
+		return parentGR.getDisplayValue() || (parentTable + " (" + parentSysId + ")");
+	}
+	return "Orphaned Reference (" + parentTable + " / " + parentSysId + ")";
+}
+
+
+function _initializeIncidentHost(){
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Multi-File CSDM Architecture Consolidation Dependency Audit";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7"; // Closed
+	incGR.close_code = "Solved (Permanently)";
+	incGR.close_notes = "Incident initialized upfront. Files generated and attached modularly containing cross-referenced combo match evaluations.";
+	var newIncID = incGR.insert();
+
+	var targetGR = new GlideRecord("incident");
+	targetGR.get(newIncID);
+	return targetGR;	
+}
+
+
+function runCsdmAudit(){
+	var incidentAttachmentHost = _initializeIncidentHost();
+	var totalFilesGenerated = 0;
+	var completedFileGroups = [];
+	
+	for (var i = 0; i < arrSearchTargets.length; i++) {
+		var target = arrSearchTargets[i];
+		var currentFileGroup = target.fileGroup;
+		
+		if (completedFileGroups.indexOf(currentFileGroup) !== -1) { continue; }
+		
+		var targetProfileResults = []; 
+		var deduplicationCacheMap = {}; // Key lookup dictionary to combine multiple matching conditions
+		
+		for (var subIdx = 0; subIdx < arrSearchTargets.length; subIdx++) {
+			var subTarget = arrSearchTargets[subIdx];
+			if (subTarget.fileGroup !== currentFileGroup) { continue; }
+			
+			for (var t = 0; t < arrCsdmTables.length; t++) {
+				var activeCsdmTable = arrCsdmTables[t];
+				var queryStr = setEncQuery(subTarget.baseQuery, activeCsdmTable);
+				
+				var gr = new GlideRecord(subTarget.table);
+				gr.addEncodedQuery(queryStr);
+				gr.query();
+				
+				while(gr.next()) {
+					var artifactName = '';
+					var documentTypeTable = subTarget.table;
+					var recordSysID = gr.getUniqueValue();
+
+					if (subTarget.nameField === "DYNAMIC_DOCUMENT_LOOKUP") {
+						var targetDocTable = gr.getValue('document');
+						var targetDocSysId = gr.getValue('document_key');
+						
+						artifactName = getParentDocumentName(targetDocTable, targetDocSysId);
+						documentTypeTable = targetDocTable; 
+					} else {
+						if (gr.isValidField(subTarget.nameField)) {
+							artifactName = gr.getValue(subTarget.nameField) || gr.getDisplayValue();
+						} else if (gr.getDisplayValue()) {
+							artifactName = gr.getDisplayValue();
+						} else {
+							artifactName = 'Unknown Name/SysID: ' + recordSysID;
+						}
+					}
+
+					// Composite unique tracking key to prevent duplicate file rows while appending variable combinations
+					var lookupCacheKey = activeCsdmTable + "_" + subTarget.table + "_" + recordSysID;
+					
+					if (deduplicationCacheMap[lookupCacheKey]) {
+						// Record already exists in this file group, verify if the new reason descriptor is already present
+						var currentReasons = deduplicationCacheMap[lookupCacheKey]["Match Reason"];
+						if (currentReasons.indexOf(subTarget.matchReason) === -1) {
+							// Append the secondary explanation condition to the existing object reference data point
+							deduplicationCacheMap[lookupCacheKey]["Match Reason"] = currentReasons + " | " + subTarget.matchReason;
+						}
+					} else {
+						// First time discovering this structural record context, populate standard row attributes
+						deduplicationCacheMap[lookupCacheKey] = {
+							"Targeted CSDM Table/Extension": activeCsdmTable,
+							"Artifact Name": artifactName,
+							"Metadata Source Table": subTarget.table, 
+							"Document Type Table": documentTypeTable, 
+							"Match Reason": subTarget.matchReason, // Initial reason assigned here
+							"Artifact Sys ID": recordSysID,
+							"Is Custom/Modified": isCustomerCustomized(gr),
+							"Created": gr.isValidField('sys_created_on') ? String(gr.getValue('sys_created_on')) : 'N/A',
+							"Created By": gr.isValidField('sys_created_by') ? String(gr.getValue('sys_created_by')) : 'N/A',
+							"Updated": gr.isValidField('sys_updated_on') ? String(gr.getValue('sys_updated_on')) : 'N/A',
+							"Updated By": gr.isValidField('sys_updated_by') ? String(gr.getValue('sys_updated_by')) : 'N/A'
+						};
+					}
+				}
+			}
+		}
+		
+		// Push mapped/consolidated records out into our clean flat results array payload
+		for (var activeKey in deduplicationCacheMap) {
+			if (deduplicationCacheMap.hasOwnProperty(activeKey)) {
+				targetProfileResults.push(deduplicationCacheMap[activeKey]);
+			}
+		}
+		
+		if (targetProfileResults.length > 0) {
+			var sanitizedFileName = "Audit_" + currentFileGroup;
+			createCSV(targetProfileResults, incidentAttachmentHost, sanitizedFileName);
+			totalFilesGenerated++;
+			completedFileGroups.push(currentFileGroup);
+			gs.print("Generated asset file: " + sanitizedFileName + ".csv (" + targetProfileResults.length + " distinct items tracking combinations)");
+		}
+	}
+	
+	gs.print("Execution Completed! Total final grouped files attached to " + incidentAttachmentHost.number + ": " + totalFilesGenerated);
+}
+
+
+function createCSV(flatResults, attachTargetGR, fileName){
+	var attachment = new GlideSysAttachment();
+	attachment.write(attachTargetGR, fileName + ".csv", "text/plain", singleLvlJSONtoCSV(flatResults));
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(fieldName => JSON.stringify(row[fieldName], replacer)).join(',');
+	});
+
+	csv.unshift(fields.join(',')); 
+	return csv.join('\r\n');
+}
+
+// Fire the consolidated traceability framework
+runCsdmAudit();
