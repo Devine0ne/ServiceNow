@@ -1,0 +1,235 @@
+/**
+ * sys_id collision check
+ * ----------------------
+ * Checks whether any of the supplied sys_ids already exist anywhere on the
+ * instance before inserting records into TARGET_TABLE.
+ *
+ * Run in: System Definition > Scripts - Background (scope: global, as admin)
+ * Output: CSV block printed to screen + summary. Copy the CSV block out.
+ *
+ * Status values:
+ *   CONFLICT          - exists in the same table hierarchy as TARGET_TABLE (blocks insert)
+ *   EXISTS ELSEWHERE  - exists in an unrelated table (won't block insert)
+ *   NOT FOUND         - not found anywhere, safe to insert
+ *   INVALID           - input is not a 32-char hex sys_id
+ */
+(function sysIdCollisionCheck() {
+
+    // ================= CONFIG =================
+    // Paste sys_ids here: separated by commas, spaces, or new lines
+    var INPUT = '' +
+        'PASTE_SYS_ID_1\n' +
+        'PASTE_SYS_ID_2\n';
+
+    // Table you are about to insert into
+    var TARGET_TABLE = 'incident';
+
+    // Max sys_ids per IN query
+    var BATCH_SIZE = 500;
+    // ==========================================
+
+    var instanceUrl = gs.getProperty('glide.servlet.uri');
+    var startMs = new GlideDateTime().getNumericValue();
+
+    // ---------- helpers ----------
+    function csv(val) {
+        if (val === null || val === undefined) val = '';
+        val = String(val);
+        return '"' + val.replace(/"/g, '""').replace(/\r?\n/g, ' ') + '"';
+    }
+
+    function fieldVal(gr, field) {
+        return gr.isValidField(field) ? (gr.getValue(field) || '') : '';
+    }
+
+    function fieldDisplay(gr, field) {
+        return gr.isValidField(field) ? (gr.getDisplayValue(field) || '') : '';
+    }
+
+    // Root table of any table, walking sys_db_object.super_class (cached)
+    var rootCache = {};
+    function getRoot(table) {
+        if (rootCache[table]) return rootCache[table];
+        var current = table, guard = 0;
+        while (guard++ < 50) {
+            var t = new GlideRecord('sys_db_object');
+            t.addQuery('name', current);
+            t.setLimit(1);
+            t.query();
+            if (!t.next() || t.super_class.nil()) break;
+            current = t.super_class.name.toString();
+        }
+        rootCache[table] = current;
+        return current;
+    }
+
+    // ---------- parse input ----------
+    var parts = INPUT.split(/[\s,;]+/);
+    var ids = [], seen = {}, invalid = [];
+    for (var i = 0; i < parts.length; i++) {
+        var raw = (parts[i] || '').trim();
+        if (!raw) continue;
+        var id = raw.toLowerCase();
+        if (!/^[0-9a-f]{32}$/.test(id)) { invalid.push(raw); continue; }
+        if (!seen[id]) { seen[id] = true; ids.push(id); }
+    }
+    if (!ids.length && !invalid.length) {
+        gs.print('No sys_ids supplied. Paste them into INPUT.');
+        return;
+    }
+
+    var batches = [];
+    for (var b = 0; b < ids.length; b += BATCH_SIZE) batches.push(ids.slice(b, b + BATCH_SIZE));
+
+    var targetRoot = getRoot(TARGET_TABLE);
+
+    // ---------- build list of tables to scan ----------
+    // Database views hold no data of their own: skip them
+    var viewNames = {};
+    var v = new GlideRecord('sys_db_view');
+    if (v.isValid()) {
+        v.query();
+        while (v.next()) viewNames[v.getValue('name')] = true;
+    }
+
+    var toScan = [];          // [{name, base}]  base = logical table for shards, else same as name
+    var queued = {};
+
+    // 1) Every root table (child-table records are returned via the root)
+    var dbo = new GlideRecord('sys_db_object');
+    dbo.addNullQuery('super_class');
+    dbo.orderBy('name');
+    dbo.query();
+    while (dbo.next()) {
+        var n = dbo.getValue('name');
+        if (!n || viewNames[n] || queued[n]) continue;
+        queued[n] = true;
+        toScan.push({ name: n, base: n });
+    }
+
+    // 2) Rotated table shards (e.g. syslog0001), queried directly
+    var shardNote = 'rotation shards included';
+    var rot = new GlideRecord('sys_table_rotation_schedule');
+    if (!rot.isValid() || !rot.isValidField('table_name')) {
+        shardNote = 'WARNING: could not read sys_table_rotation_schedule.table_name - rotated log shards NOT scanned directly';
+    } else {
+        rot.query();
+        while (rot.next()) {
+            var shard = rot.getValue('table_name');
+            if (!shard || queued[shard]) continue;
+            queued[shard] = true;
+            toScan.push({ name: shard, base: shard.replace(/\d{4}$/, '') });
+        }
+    }
+
+    // ---------- scan ----------
+    var matches = {};         // sys_id -> [row objects]
+    var matchKeys = {};       // dedupe: sys_id|table
+    var gaps = [];            // tables that errored
+    var notValid = 0;
+    var scanned = 0;
+
+    for (var s = 0; s < toScan.length; s++) {
+        var entry = toScan[s];
+        try {
+            var probe = new GlideRecord(entry.name);
+            if (!probe.isValid() || !probe.isValidField('sys_id')) { notValid++; continue; }
+
+            for (var bi = 0; bi < batches.length; bi++) {
+                var gr = new GlideRecord(entry.name);
+                gr.setWorkflow(false);                      // bypass query business rules
+                gr.addQuery('sys_id', 'IN', batches[bi].join(','));
+                try { gr.queryNoDomain(); } catch (dnErr) { gr.query(); }  // ignore domain separation where supported
+
+                while (gr.next()) {
+                    var sid = gr.getUniqueValue();
+                    var cls = fieldVal(gr, 'sys_class_name') || entry.base;
+                    var key = sid + '|' + cls;
+                    if (matchKeys[key]) continue;           // e.g. shard + base both returned it
+                    matchKeys[key] = true;
+
+                    var root = (entry.name === entry.base) ? entry.name : getRoot(entry.base);
+                    var display = '';
+                    try { display = gr.getDisplayValue(); } catch (dErr) { display = ''; }
+
+                    if (!matches[sid]) matches[sid] = [];
+                    matches[sid].push({
+                        status: (root === targetRoot) ? 'CONFLICT' : 'EXISTS ELSEWHERE',
+                        table: cls + (entry.name !== entry.base ? ' (shard ' + entry.name + ')' : ''),
+                        root: root,
+                        display: display,
+                        scope: fieldDisplay(gr, 'sys_scope'),
+                        createdOn: fieldVal(gr, 'sys_created_on'),
+                        createdBy: fieldVal(gr, 'sys_created_by'),
+                        updatedOn: fieldVal(gr, 'sys_updated_on'),
+                        url: instanceUrl + (entry.name !== entry.base ? entry.name : cls) + '.do?sys_id=' + sid
+                    });
+                }
+            }
+            scanned++;
+        } catch (e) {
+            gaps.push(entry.name + ': ' + e);
+        }
+    }
+
+    // ---------- build CSV ----------
+    var counts = { 'CONFLICT': 0, 'EXISTS ELSEWHERE': 0, 'NOT FOUND': 0, 'INVALID': 0 };
+    var lines = [];
+    lines.push(['input_sys_id', 'status', 'table', 'root_table', 'display_value',
+                'scope', 'created_on', 'created_by', 'updated_on', 'url'].join(','));
+
+    for (var k = 0; k < ids.length; k++) {
+        var cur = ids[k];
+        var rows = matches[cur];
+        if (!rows) {
+            counts['NOT FOUND']++;
+            lines.push([csv(cur), csv('NOT FOUND'), '""', '""', '""', '""', '""', '""', '""', '""'].join(','));
+            continue;
+        }
+        // CONFLICT rows first
+        rows.sort(function (a, c) { return a.status === c.status ? 0 : (a.status === 'CONFLICT' ? -1 : 1); });
+        for (var r = 0; r < rows.length; r++) {
+            var row = rows[r];
+            counts[row.status]++;
+            lines.push([csv(cur), csv(row.status), csv(row.table), csv(row.root), csv(row.display),
+                        csv(row.scope), csv(row.createdOn), csv(row.createdBy), csv(row.updatedOn),
+                        csv(row.url)].join(','));
+        }
+    }
+    for (var iv = 0; iv < invalid.length; iv++) {
+        counts['INVALID']++;
+        lines.push([csv(invalid[iv]), csv('INVALID'), '""', '""', '""', '""', '""', '""', '""', '""'].join(','));
+    }
+
+    // Printed as ONE block so only the first line gets the "*** Script:" prefix
+    gs.print('\n----- CSV START (copy from the next line) -----\n' + lines.join('\n') + '\n----- CSV END -----');
+
+    // ---------- summary ----------
+    var secs = (new GlideDateTime().getNumericValue() - startMs) / 1000;
+    var idsWithConflict = 0;
+    for (var m in matches) {
+        for (var q = 0; q < matches[m].length; q++) {
+            if (matches[m][q].status === 'CONFLICT') { idsWithConflict++; break; }
+        }
+    }
+
+    var summary = [
+        '',
+        '================ SUMMARY ================',
+        'Target table:          ' + TARGET_TABLE + ' (hierarchy root: ' + targetRoot + ')',
+        'sys_ids checked:       ' + ids.length + (invalid.length ? ' (+' + invalid.length + ' invalid)' : ''),
+        'sys_ids with CONFLICT: ' + idsWithConflict,
+        'Rows CONFLICT:         ' + counts['CONFLICT'],
+        'Rows EXISTS ELSEWHERE: ' + counts['EXISTS ELSEWHERE'],
+        'NOT FOUND:             ' + counts['NOT FOUND'],
+        'INVALID:               ' + counts['INVALID'],
+        'Tables scanned:        ' + scanned + ' of ' + toScan.length +
+            (notValid ? ' (' + notValid + ' had no physical table / sys_id, skipped)' : ''),
+        'Shards:                ' + shardNote,
+        'Time:                  ' + secs + 's',
+        'Coverage gaps:         ' + (gaps.length ? gaps.length + ' table(s) errored, see below' : 'none - full coverage')
+    ];
+    for (var g = 0; g < gaps.length; g++) summary.push('  GAP ' + gaps[g]);
+    summary.push('=========================================');
+    gs.print(summary.join('\n'));
+})();
