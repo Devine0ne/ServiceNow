@@ -1,0 +1,180 @@
+---
+type: script
+language: javascript
+---
+
+```js
+//CMDB Table Hierarchy v2
+
+var flatResults = [];  
+
+var tableObject = function(tableGR) {  
+    this.name = tableGR.label.toString();  
+    this.dbName = tableGR.name.toString();  
+    this.tableGUID = tableGR.sys_id.toString() | '';  
+    this.childTables = {};  
+    this.parentTable = tableGR.super_class.name.toString() || '';  
+    this.parentGUID = tableGR.super_class.sys_id.toString() || '';  
+    this.fullPath = '';      
+    // this.buildCreateACL = false;  
+    // this.description = ""; // populate from - [https://docs.servicenow.com/bundle/paris-servicenow-platform/page/product/configuration-management/reference/cmdb-tables-details.html](https://docs.servicenow.com/bundle/paris-servicenow-platform/page/product/configuration-management/reference/cmdb-tables-details.html)  
+    // this.ClassOwner = ""; // Responsible for defining health of objects within class, not responsible for actual status  
+    // this.defaultAssignmentGroup = "";       // If user doesn't populate a value, will set this  
+    // this.defaultSupportGroup = "";          // If user doesn't populate a value, will set this    // Get the record count in the table  
+
+    var recordGA = new GlideAggregate(tableGR.name);  
+	        recordGA.addAggregate("COUNT");  
+	        recordGA.addEncodedQuery("sys_class_name=" + tableGR.name);  
+        recordGA.query();  
+        if(recordGA.next() ){  
+            this.recordCount = recordGA.getAggregate("COUNT") + '';  
+            // gs.print("\t\t" + this.dbName + " - " + this.recordCount);  
+        }    // Get the ACL Read Roles  
+    // this.readRoles = getReadACLs(tableGR.name);    // Get the record count for the specific table  
+    var recordGA = new GlideAggregate(tableGR.name);  
+        recordGA.addAggregate("COUNT");  
+        recordGA.query();  
+        if(recordGA.next() ){  
+            this.hierarchyCount = recordGA.getAggregate("COUNT") + '';  
+            // gs.print("\t\t" + this.dbName + " - " + this.hierarchyCount);  
+        }  
+
+        var flatTableObj = {        	
+        	name : this.name + '',
+		    dbName : this.dbName + '',
+		    tableGUID : this.tableGUID  + '',
+		    parentTable : this.parentTable + '',
+		    parentGUID : this.parentGUID + '',
+		    fullPath : '', 
+		    recordCount : this.recordCount + '',
+		    hierarchyCount : this.hierarchyCount + ''
+		};
+		gs.print("flatTableObj: " + JSON.stringify(flatTableObj));
+        flatResults.push(flatTableObj);
+
+        this.addChild = function(tableObject) {  
+	        this.childTables[tableObject.dbName] = tableObject;  
+        	// createOwnershipRecord(tableObject);  
+	    }  
+}
+
+var getChildTables = function(parentTable, fullPath) {    var fullPath = fullPath;  
+    parentTable.fullPath = fullPath;  
+    var tableGR = new GlideRecord('sys_db_object');  
+    tableGR.addQuery('super_class.name', parentTable.dbName);  
+    tableGR.query()  
+    // gs.print("Inside Child for " + parentTable.dbName + "\t\t\t" + fullPath);  
+    while(tableGR.next()) {  
+        //Create a TableObject and Append  
+        var tempTable = new tableObject(tableGR);  
+        getChildTables(tempTable, fullPath + " / " + tableGR.name.toString() );  
+        parentTable.addChild(tempTable);  
+    }  
+}
+
+// function to create class ownership record  
+var createOwnershipRecord = function(tableObj){    
+	var ownerGR = new GlideRecord("u_cmdb_class_ownership");  
+	    ownerGR.addEncodedQuery("u_cmdb_class=" + tableObj.tableGUID);  
+	    ownerGR.query();  
+    if(!ownerGR.next() ){  
+            // If record does not exist, create it  
+        ownerGR.initialize();  
+        ownerGR.u_cmdb_class = tableObj.tableGUID; // sys_id  
+        ownerGR.u_ci_count = tableObj.recordCount;  
+        ownerGR.u_ci_count_hierarchy = tableObj.hierarchyCount;  
+        ownerGR.u_class_path = tableObj.fullPath;  
+        ownerGR.u_parent_class = tableObj.parentGUID; //sys_id  
+        ownerGR.insert();  
+    }else{  
+            // If record does exist, update count values  
+        ownerGR.u_ci_count = tableObj.recordCount;  
+        ownerGR.u_ci_count_hierarchy = tableObj.hierarchyCount;  
+        ownerGR.u_class_path = tableObj.fullPath;  
+        ownerGR.u_parent_class = tableObj.parentGUID; //sys_id  
+        ownerGR.update();  
+    }  
+}
+
+//function to get read ACL roles  
+var getReadACLs = function(tableName){    var arrRoles = [];  
+    var scriptedLogic = false;    
+    var aclGR = new GlideRecord("sys_security_acl");  
+        aclGR.addEncodedQuery("name=" + tableName + "^ORname=" + tableName + ".*");  
+        aclGR.query();  
+    while(aclGR.next() ){        
+    	var aclRoleGR = new GlideRecord("sys_security_acl_role");  
+            aclRoleGR.addEncodedQuery("sys_security_acl=" + aclGR.sys_id + '');  
+            aclRoleGR.query();  
+        while(aclRoleGR.next() ){  
+            arrRoles.push(aclRoleGR.sys_user_role.getDisplayValue() + '');  
+        }        if(aclGR.advanced == true && aclGR.script != ""){  
+            scriptedLogic = true;  
+        }  
+    }    var result = {  
+        arrRoles : arrRoles.join(","),  
+        scriptedLogic : scriptedLogic + ''  
+    };  
+    return result;  
+}
+
+// Start of script  
+var rootTableName = 'cmdb';  
+var rootTableLabel = "Base Configuration Item"  
+// var rootTableName = 'incident';  
+// var rootTableLabel = "Incident"  
+var rootTable = new tableObject({"name": rootTableName, "label": rootTableLabel});//Preseed with first table  
+getChildTables(rootTable, rootTableName);  
+// gs.print(JSON.stringify(rootTable));
+
+gs.print("flatResults: " + flatResults);
+
+// Convert object to CSV
+var strCSV = singleLvlJSONtoCSV(flatResults);
+
+if(strCSV){
+
+	// Initialize target incident for grabbing attachment.
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Attachment Grab";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7";
+	incGR.insert();
+
+	// Stream attachment data
+	var attachment = GlideSysAttachment();
+	attachment.write(incGR, "CMDBHierarchy.csv", "text/plain", strCSV);
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(function(fieldName){
+			return JSON.stringify(row[fieldName], replacer);
+		}).join(',');
+	});
+
+	csv.unshift(fields.join(',')); // add header column
+
+	return csv.join('\r\n');
+}
+
+/*  
+CMDB Owner Table  
+- Columns
+        Class Owner  
+        description  
+        Allow User Create  
+        name - reference sys_db_object ? name = name  
+        Label - name.label  
+        Full Path - Example: "cmdb / cmdb_ci / cmdb_ci_hardware / cmdb_ci_computer / cmdb_ci_server"  
+- ACL 
+- Create - Admins / system only
+- Delete - NO ACCESS
+- Write only admins or ITSM Owners
+
+*/
+```
