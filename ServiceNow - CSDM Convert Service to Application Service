@@ -1,0 +1,277 @@
+---
+type: script
+language: javascript
+---
+## Purpose
+- Ingests cmdb_ci_service records and converts them to 
+
+## Code
+```js 
+var scriptIdentifier = "svcToAppSvc";
+var logInc = 0;
+var arrCIs = [];
+
+var serviceGR = new GlideRecord("cmdb_ci_service");
+	serviceGR.addEncodedQuery("service_classification=Application Service");
+	serviceGR.setLimit("10");
+	serviceGR.query();
+while(serviceGR.next()){
+	arrCIs.push(serviceGR.sys_id+'');
+}
+
+initConvertRecords(1,arrCIs);
+
+function initConvertRecords(levels, arrCIs){
+	logValue("initConvertRecords(" + levels + "," + arrCIs + ")");
+	var gdt = new GlideDateTime().toString();
+	var convBulkSvcGR = new GlideRecord("cmdb_convert_bulk_services");
+		convBulkSvcGR.initialize();
+		convBulkSvcGR.name = "Application Service Conversion: Scripted - " + gdt;
+		convBulkSvcGR.level = levels;
+		convBulkSvcGR.query = "sys_class_name=cmdb_ci_service";
+		convBulkSvcGR.type = "1";
+		convBulkSvcGR.selected_cis = arrCIs.join(",");
+	convBulkSvcGR.insert();
+	logValue("cmdb_convert_bulk_services:" + convBulkSvcGR.sys_id);
+}
+
+function logValue(val){
+	var message = scriptIdentifier + "-" + padLogID(logInc) + " - " + val;
+	gs.info(message, scriptIdentifier);
+	logInc++;
+}
+
+function padLogID(incrementor){
+	return String(incrementor).padStart(4, '0'); 
+}
+```
+
+## Implementations
+### #thriv/csdm Generate Business Application and Group AppSvcs
+```js
+/*	
+	Once this script is ready run it for ~10-20 full entries and send to {Company} for review. 
+	Figure out a way to map subprod service intsances to the digital product. 
+		Possible idea
+			Test with name starts with activity-etl
+				https://{instance}.service-now.com/cmdb_ci_service_list.do?sysparm_query=operational_status!%3D6%5EORoperational_status%3D%5EnameSTARTSWITHactivity-etl&sysparm_view=
+			run script for all production entities first
+			run script for all non-production entities
+			update script to parse value as * - {env} by ripping off " - {env}" and finding digital product of that value. 
+			
+	Create a scripted report for all cmdb_ci_service_calculated entities which do not have a cmdb_rel_ci record up to cmdb_ci_business_app
+	Create a report which queries for all cmdb_ci_service records that are remaining in said table.
+	
+*/
+
+var arrSvcGUIDs = [];
+var arrSvcsAsDigitalProducts = [];
+var scriptIdentifier = "svcToBusApp_AppSvc";
+var inc = 0;
+
+var encQueries = [
+		// Test batch
+			// Prod
+	//"install_status!=7^ORinstall_status=^service_classification=Application Service^sys_class_name!=cmdb_ci_service_calculated^ORsys_class_name=^environment=Production^nameSTARTSWITHGIAS Inte",
+			// Subprod
+	//"install_status!=7^ORinstall_status=^service_classification=Application Service^sys_class_name!=cmdb_ci_service_calculated^ORsys_class_name=^environment!=Production^nameSTARTSWITHGIAS Inte"
+
+	// Production Entities - https://{instance}.service-now.com/cmdb_ci_service_list.do?sysparm_query=install_status!%3D7%5EORinstall_status%3D%5Eservice_classification%3DApplication%20Service%5Esys_class_name!%3Dcmdb_ci_service_calculated%5EORsys_class_name%3D%5Eenvironment%3DProduction&sysparm_view=
+	 "install_status!=7^ORinstall_status=^service_classification=Application Service^sys_class_name!=cmdb_ci_service_calculated^ORsys_class_name=^environment=Production",
+		// Subprod Entities - https://{instance}.service-now.com/cmdb_ci_service_list.do?sysparm_query=install_status!%3D7%5EORinstall_status%3D%5Eservice_classification%3DApplication%20Service%5Esys_class_name!%3Dcmdb_ci_service_calculated%5EORsys_class_name%3D%5Eenvironment!%3DProduction&sysparm_view=
+	"install_status!=7^ORinstall_status=^service_classification=Application Service^sys_class_name!=cmdb_ci_service_calculated^ORsys_class_name=^environment!=Production"	
+]
+for(var incr in encQueries){
+	arrSvcGUIDs = [];													// Reset variable
+	arrSvcsAsDigitalProducts = [];										// Reset variable
+	var svcGR = new GlideRecord("cmdb_ci_service");
+		svcGR.addEncodedQuery(encQueries[incr] + '');
+		// svcGR.setLimit(4);
+		logValue("Encoded Query:" + svcGR.getEncodedQuery() );
+		svcGR.query();
+	while(svcGR.next() ){
+		// Based on environment add record to the appropriate array
+		svcGR.setWorkflow(false);
+		svcGR.change_control = svcGR.u_it_approval_group;
+		svcGR.update();
+		if(svcGR.environment == "Production"){
+			arrSvcsAsDigitalProducts.push(svcGR.sys_id + '');
+		}else{
+			arrSvcGUIDs.push(svcGR.sys_id + '');
+		}
+	}
+
+	logValue("arrSvcsAsDigitalProducts: " + arrSvcsAsDigitalProducts.join(","));
+	logValue("arrSvcGUIDs: " + arrSvcGUIDs.join(","));
+
+	if(arrSvcsAsDigitalProducts.length > 0){
+		for(var i in arrSvcsAsDigitalProducts){	
+			createDigitalProduct(arrSvcsAsDigitalProducts[i] + '');					// Create parent Digital Product and associate
+		}
+		initConvertRecords(3, arrSvcsAsDigitalProducts);							// Convert to Application Service 
+	}
+	if(arrSvcGUIDs.length > 0){	initConvertRecords(3, arrSvcGUIDs);	}				// Convert all serviceguids to Application Service
+}
+
+
+function logValue(val){
+	var message = scriptIdentifier + "-" + padLogID(inc) + " - " + val;
+	gs.info(message, scriptIdentifier);
+	inc++;
+}
+
+function padLogID(incrementor){
+	return String(incrementor).padStart(4, '0'); 
+}
+
+function initConvertRecords(levels, arrCIs){
+	logValue("initConvertRecords(" + levels + "," + arrCIs + ")");
+	var gdt = new GlideDateTime().toString();
+	var convBulkSvcGR = new GlideRecord("cmdb_convert_bulk_services");
+		convBulkSvcGR.initialize();
+		convBulkSvcGR.name = "Application Service Conversion: Scripted - " + gdt;
+		convBulkSvcGR.level = levels;
+		convBulkSvcGR.query = "sys_class_name=cmdb_ci_service";
+		convBulkSvcGR.type = "1";
+		convBulkSvcGR.selected_cis = arrCIs.join(",");
+	convBulkSvcGR.insert();
+	logValue("cmdb_convert_bulk_services:" + convBulkSvcGR.sys_id);
+
+		// Create relationship to Digital Product if found
+	for(var i in arrCIs){
+		var svcGR = new GlideRecordUtil().getGR("cmdb_ci_service", arrCIs[i]);
+		logValue("Attempting to find digital product");
+
+		var busAppGR = getDigitalProduct(svcGR.name + '');
+		if(busAppGR){
+			logValue("Digital product found - cmdb_ci_business_app:" + busAppGR.sys_id + ", creating relationship");
+			var CSDMUtil = new CSDMAppServiceHelper();
+			CSDMUtil.createRelationship(busAppGR.sys_id, svcGR.sys_id, CSDMUtil.CONSUMES_REL_TYPE);	
+		}
+	}
+}
+
+function getDigitalProduct(appSvcName){
+	appSvcName = appSvcName.toUpperCase();
+	logValue("getDigitalProduct('" + appSvcName + "')");
+	
+	var regExp = /(.{1,}) - (DEV|TEST|PROD|SYSTEST|BCP|FIXTEST|DEMO)/g;
+	var result = regExp.exec(appSvcName);
+	if(result){
+		var appName = result[1];
+
+		var busAppGR = new GlideRecord("cmdb_ci_business_app");
+			busAppGR.addEncodedQuery("name=" + appName);
+			busAppGR.query();
+		if(busAppGR.next() ){
+			return busAppGR;
+		}
+	}
+	logValue("No digital product found");
+	return false;
+}
+
+// Can use environment field to identify production entities. 
+function createDigitalProduct(appSvcGUID){
+	
+	logValue("createDigitalProduct('" + appSvcGUID + "')");
+	
+	try{
+		var appSvcGR = new GlideRecordUtil().getGR("cmdb_ci_service", appSvcGUID);
+		if(appSvcGR){
+			logValue("appSvcGR.name - " + appSvcGR.name);
+			
+			//Will need to be set manually after the fact
+			/*
+				Install Type
+				Architecture Type
+				Platform
+				Technology Stack
+			*/
+			
+			// Set field values
+			var app_type = "";
+			switch(appSvcGR.u_solution_type + ''){
+				case "BUILD" :				// Passthrough to next value as these two will map to the same target value
+				case "OPENSOURCE" : 		
+					app_type = "homegrown";
+					break;
+				case "PACKAGE" : 
+					app_type = "cots";
+					break;
+				case "SAASASP" : 
+					app_type = "saas";
+					break;
+				default:
+					break;
+			}
+			var installStatus
+			switch(appSvcGR.install_status + ''){
+				
+			}
+			
+			var eTier = (appSvcGR.u_is_cba == true) ? "business_critical" : "non_critical";
+					
+			// "target_field" : "source_field"
+			var fieldMappingObj = {
+	/*V*/			"name" : "name",
+	/*V*/			"short_description" : "short_description",
+	/*V*/			"assignment_group" : "assignment_group", 
+	/*V*/			"support_group" : "support_group",  
+	/*V*/			"change_control" :  "u_it_approval_group", 
+	/*V*/			"u_it_approval_group" : "u_it_approval_group",
+	/*V*/			"u_business_approval_group" : "u_business_approval_group", 
+	/*V*/			"managed_by" : "managed_by", 
+	/*V*/			"operationl_status" : "operational_status",
+	/*V*/			"owned_by" : "owned_by",												// Business Owner
+	/*V*/			"it_application_owner" : "u_it_application_owner",
+	/*V*/			"x_thffl_psa_is_psa" : "u_is_psa",				
+	/*V*/			"x_thffl_csdm_business_contact" : "owned_by",
+	/*V*/			"x_thffl_fusion_int_bcp_test_exempt" : "u_bcp_test_exempt",
+	/*V*/			"x_thffl_fusion_int_bcp_exempt_reason" : "u_bcp_exempt_reason",
+	/*V*/			"x_thffl_fusion_int_recovery_point_objective_rpo" : "u_recovery_point_objective",
+	/*V*/			"x_thffl_fusion_int_recovery_time_objective" : "u_recovery_time_objective",
+	/*V*/			"x_thffl_fusion_int_recovery_time_achievable" : "u_recovery_time",
+	/*V*/			"x_thffl_fusion_int_vendor_rto" : "u_vendor_rto",
+	/*V*/			"x_thffl_fusion_int_vendor_sla" : "u_vendor_sla",
+	/*V*/			"x_thffl_csdm_business_criticality" : "busines_criticality", // it is misspelled on cmdb_ci_service
+	/*V*/			"x_thffl_psa_psa_assessment_last_taken" : "u_psa_assessment_last_taken",
+	/*V*/			"x_thffl_fsa_is_fsa" : "u_is_fsa", 
+	/*V*/			"x_thffl_cmdb_invst_is_pisa" : "u_is_pisa",
+	/*V*/			"x_thffl_cmdb_invst_is_isa" : "u_is_isa",
+	/*V*/			"x_thffl_csdm_is_ssa" : "u_is_ssa",
+	/*V*/			"x_thffl_csdm_purge_date" : "u_purge_date",
+	/*V*/			"x_thffl_csdm_depends_on_extranet" : "u_depends_on_extranet", 
+	/*V*/			"x_thffl_csdm_depends_on_internet" : "u_depends_on_internet",
+			}
+			// "target_field" : "variable/value"
+			var valMappingObj = {		
+	/*V*/			"application_type" : app_type,
+	/*V*/			"emergency_tier" : eTier
+			}
+			
+			var busAppGR = new GlideRecord("cmdb_ci_business_app");
+			busAppGR.initialize();
+				// Direct mappings
+			for(var i in fieldMappingObj){
+				var sourceField = fieldMappingObj[i];
+				busAppGR[i] = appSvcGR[sourceField];
+			}
+			for(var j in valMappingObj){
+				busAppGR[j] = valMappingObj[j]  +'';
+			}
+			
+			var busAppGUID = busAppGR.insert();
+			
+			logValue("Business Application:" + busAppGUID);
+			
+			// Create relationship
+			var CSDMUtil = new CSDMAppServiceHelper();
+			CSDMUtil.createRelationship(busAppGUID, appSvcGR.sys_id, CSDMUtil.CONSUMES_REL_TYPE);
+		}
+	}catch(e){
+		logValue("Error encountered creating business application: " + e);
+	}
+}
+```
+
