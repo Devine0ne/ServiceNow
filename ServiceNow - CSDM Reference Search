@@ -1,0 +1,692 @@
+---
+type: script
+language: javascript
+---
+## Source
+- [Migrating into CSDM identifying table dependencies](https://www.servicenow.com/community/common-service-data-model/migrating-into-csdm-identifying-table-dependencies/ta-p/2308617)
+
+## Script 
+```js
+var SpecTable = 'cmdb_ci_service';
+
+var arrResults = [];
+var gr = new GlideRecord('sys_script');
+gr.addQuery('collection', SpecTable);
+gr.query();
+while(gr.next()){
+gs.print('Business Rule looking at table: ' + gr.name + ' ' + gr.sys_id);
+
+
+arrResults.push({
+	searchTable: 'sys_script',
+	searchNote: "Running on table",
+	targetTable: SpecTable + '',
+	sys_id: gr.sys_id + '',
+	name: gr.name + '',
+	created_by: gr.sys_created_by + '',
+	updated_by: gr.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_is', );
+
+
+var arrResults = [];
+var gr2 = new GlideRecord('sys_script');
+gr2.addQuery('script', 'CONTAINS',SpecTable);
+gr2.query();
+while(gr2.next()){
+gs.print('Business Rule Running code on table: ' + gr2.name + ' ' + gr2.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script',
+	searchNote: "script contains table",
+	targetTable: SpecTable + '',
+	sys_id: gr2.sys_id + '',
+	name: gr2.name + '',
+	created_by: gr2.sys_created_by + '',
+	updated_by: gr2.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_contains', );
+
+
+var arrResults = [];
+var gr3 = new GlideRecord('sys_script_client');
+gr3.addQuery('script', 'CONTAINS', SpecTable);
+gr3.query();
+while(gr3.next()){
+gs.print('client script looking at table: ' + gr3.name + ' ' + gr3.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script_client',
+	searchNote: "script contains table",
+	targetTable: SpecTable + '',
+	sys_id: gr3.sys_id + '',
+	name: gr3.name + '',
+	created_by: gr3.sys_created_by + '',
+	updated_by: gr3.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_client_contains', );
+
+
+
+var arrResults = [];
+var gr4 = new GlideRecord('item_option_new');
+gr4.addQuery('type' , 8);
+gr4.addQuery('reference' , SpecTable);
+gr4.query();
+while(gr4.next()){
+gs.print('Ref: ' + gr4.name + ' ' + gr4.sys_id);
+
+arrResults.push({
+	searchTable: 'item_option_new',
+	searchNote: "variable references",
+	targetTable: SpecTable + '',
+	sys_id: gr4.sys_id + '',
+	Ref: gr4.name + '',
+	created_by: gr4.sys_created_by + '',
+	updated_by: gr4.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_item_option_new', );
+
+
+var arrResults = [];
+var gr5 = new GlideRecord('sys_script_include');
+gr5.addQuery('script', 'CONTAINS', SpecTable);
+gr5.query();
+while(gr5.next()){
+gs.print('script include: ' + gr5.name + ' ' + gr5.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script_include',
+	searchNote: "script include contains",
+	targetTable: SpecTable + '',
+	sys_id: gr5.sys_id + '',
+	name: gr5.name + '',
+	created_by: gr5.sys_created_by + '',
+	updated_by: gr5.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_include', );
+
+
+var arrResults = [];
+var gr7 = new GlideRecord('sys_report');
+gr7.addQuery('table', SpecTable);
+gr7.query();
+while(gr7.next()){
+gs.print('Report: ' + gr7.title + ' ' + gr7.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_report',
+	searchNote: "report running against table",
+	targetTable: SpecTable + '',
+	sys_id: gr7.sys_id + '',
+	title: gr7.title + '',
+	created_by: gr7.sys_created_by + '',
+	updated_by: gr7.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_report', );
+
+
+var arrResults = [];
+var gr8 = new GlideRecord('sys_dictionary');
+gr8.addQuery('internal_type', 'reference');
+gr8.addQuery('reference', SpecTable);
+
+gr8.query();
+while(gr8.next()){
+gs.print('Field using table: ' + gr8.column_label + ' ' + gr8.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_dictionary',
+	searchNote: "reference field on table",
+	sourceTable: gr8.name + '',
+	sys_id: gr8.sys_id + '',
+	element: gr8.element + '',
+	created_by: gr8.sys_created_by + '',
+	updated_by: gr8.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_dictionary', );
+
+
+
+function createCSV(flatResults, fileName){
+
+	// Initialize target incident for grabbing attachment.
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Attachment Grab";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7";
+	incGR.insert();
+
+	// Stream attachment data
+	var attachment = GlideSysAttachment();
+	attachment.write(incGR, fileName + ".csv", "text/plain", singleLvlJSONtoCSV(flatResults));
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(function(fieldName){
+			return JSON.stringify(row[fieldName], replacer);
+		}).join(',');
+	});
+
+	csv.unshift(fields.join(',')); // add header column
+
+	return csv.join('\r\n');
+}
+```
+
+### Gemini Version - WIP
+```JS
+// Exact target list of base CSDM search terms
+var baseCsdmTables = [
+	"ast_contract", 
+	"business_unit", 
+	"business_capability", 
+	"cmdb_ci_business_app", 
+	"cmdb_application_product_model",
+	"cmdb_ci_business_capability", 
+	"cmdb_ci_business_process", 
+	"cmdb_ci_information_object", 
+	"cmdb_ci_service", 
+	"cmdb_group", 
+	"cmdb_model", 
+	"cmdb_sdlc_component", 
+	"cmn_department", 
+	"cmn_location", 
+	"cmn_cost_center",
+	"core_company", 
+	"spm_service_portfolio", 
+	"sys_user", 
+	"sys_user_group"
+];
+
+// 1. DYNAMICALLY BUILD EXPANDED TABLE HIERARCHY LIST
+var arrCsdmTables = [];
+for (var b = 0; b < baseCsdmTables.length; b++) {
+	var baseTable = baseCsdmTables[b];
+	if (arrCsdmTables.indexOf(baseTable) === -1) { arrCsdmTables.push(baseTable); }
+	
+	try {
+		var tableUtils = new TableUtils(baseTable);
+		var extensionsArrayList = tableUtils.getAllExtensions(); 
+		for (var e = 0; e < extensionsArrayList.size(); e++) {
+			var extTable = String(extensionsArrayList.get(e));
+			if (arrCsdmTables.indexOf(extTable) === -1) { arrCsdmTables.push(extTable); }
+		}
+	} catch(err) {
+		gs.print("Warning: Hierarchy lookup failed for table: " + baseTable);
+	}
+}
+
+// 2. DEFINE SEARCH CONFIGURATIONS & ASSIGN EXPLICIT MATCH DESCRIPTORS
+var arrSearchTargets = [
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Runs On Table", "table" : "sys_script", "nameField": "name", "baseQuery" : "collection=<searchTerm>" },
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Script Contains Table String", "table" : "sys_script", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Business Rules", "fileGroup": "Business_Rules", "matchReason": "Condition Contains Table String", "table" : "sys_script", "nameField": "name", "baseQuery" : "conditionLIKE<searchTerm>^ORfilter_conditionLIKE<searchTerm>" },
+	
+	{ "name" : "Client Script Table or Script", "fileGroup": "Client_Scripts", "matchReason": "Table Context / Script Body Match", "table" : "sys_script_client", "nameField": "name", "baseQuery" : "table=<searchTerm>^ORscriptCONTAINS<searchTerm>" },
+	{ "name" : "Catalog Variable Reference", "fileGroup": "Catalog_Variables", "matchReason": "Reference Field Target Type Match", "table" : "item_option_new", "nameField": "name", "baseQuery" : "type=6^reference=<searchTerm>" }, 
+	{ "name" : "Script Include Contains", "fileGroup": "Script_Includes", "matchReason": "Script Body Content Match", "table" : "sys_script_include", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Reports Table Reported On", "fileGroup": "Reports", "matchReason": "Target Source Table Selection", "table" : "sys_report", "nameField": "title", "baseQuery" : "table=<searchTerm>" },
+	{ "name" : "Dictionary Reference or Table", "fileGroup": "Dictionary_Entries", "matchReason": "Reference Mapping / Field Definition", "table" : "sys_dictionary", "nameField": "element", "baseQuery" : "internal_type=reference^reference=<searchTerm>^ORname=<searchTerm>" },
+	{ "name" : "Dictionary Override Ref Qual", "fileGroup": "Dictionary_Overrides", "matchReason": "Reference Qualifier Query Modification", "table" : "sys_dictionary_override", "nameField": "name", "baseQuery" : "reference_qualLIKE<searchTerm>" },
+	{ "name" : "Scheduled Jobs Script Contains", "fileGroup": "Scheduled_Jobs", "matchReason": "Script Execution Body Match", "table" : "sysauto_script", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Email Scripts Contains", "fileGroup": "Email_Scripts", "matchReason": "Mail Script Body Content Match", "table" : "sys_script_email", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Database Views Tables", "fileGroup": "Database_Views", "matchReason": "View Join Component Member Table", "table" : "sys_db_view_table", "nameField": "variable_prefix", "baseQuery" : "table=<searchTerm>" }, 
+	{ "name" : "Transform Maps Source or Target", "fileGroup": "Transform_Maps", "matchReason": "Staging Source / Target Map Anchor", "table" : "sys_transform_map", "nameField": "name", "baseQuery" : "source_table=<searchTerm>^ORtarget_table=<searchTerm>" },
+	{ "name" : "Transform Entry Mapping", "fileGroup": "Transform_Entries", "matchReason": "Field Mapping / Event Script Target", "table" : "sys_transform_entry", "nameField": "sys_id", "baseQuery" : "source_fieldLIKE<searchTerm>^ORtarget_fieldLIKE<searchTerm>^ORconfiguration_scriptCONTAINS<searchTerm>" },
+	{ "name" : "Transform Script Contains", "fileGroup": "Transform_Scripts", "matchReason": "Map Event Script Body Match", "table" : "sys_transform_script", "nameField": "script_type", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Script Actions Contains", "fileGroup": "Script_Actions", "matchReason": "Event Handler Script Body Match", "table" : "sysevent_script_action", "nameField": "name", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "Client Email Templates Match", "fileGroup": "Email_Templates", "matchReason": "Template Markup / Static Subject Reference", "table" : "sys_email_client_template", "nameField": "name", "baseQuery" : "subjectLIKE<searchTerm>^ORbodyLIKE<searchTerm>^ORbody_htmlLIKE<searchTerm>" },
+	{ "name" : "ACL Configuration Match", "fileGroup": "ACLs", "matchReason": "Secured Object / Access Script Condition Match", "table" : "sys_security_acl", "nameField": "sys_name", "baseQuery" : "nameLIKE<searchTerm>^ORscriptCONTAINS<searchTerm>^ORconditionLIKE<searchTerm>" },
+	{ "name" : "Workflow or Flow Scripts", "fileGroup": "Workflow_Flow_Scripts", "matchReason": "Workflow Canvas Activity / Flow Action Script Content", "table" : "sys_variable_value", "nameField": "DYNAMIC_DOCUMENT_LOOKUP", "baseQuery" : "valueCONTAINS<searchTerm>^document=wf_activity^ORdocument=sys_hub_step_instance" }
+];
+
+
+function setEncQuery(baseQuery, term){
+	return baseQuery.replaceAll("<searchTerm>", term);
+}
+
+
+function isCustomerCustomized(gr) {
+	if (!gr.isValidField('sys_created_by') || !gr.isValidField('sys_package')) { return "Unknown"; }
+	var createdBy = String(gr.getValue('sys_created_by'));
+	var updatedBy = String(gr.getValue('sys_updated_by'));
+	var packageName = gr.sys_package ? String(gr.sys_package.getDisplayValue()) : "";
+
+	var ootbUsers = ['admin', 'glide.sys', 'system', 'employee'];
+	if (packageName) {
+		var isOotbPackage = packageName.startsWith('Task') || packageName.startsWith('System') || packageName.indexOf('com.snc') === 0 || packageName.indexOf('sn_') === 0;
+		if (!isOotbPackage) { return "Yes (Custom Scope)"; }
+	}
+	if (ootbUsers.indexOf(createdBy) === -1 || ootbUsers.indexOf(updatedBy) === -1) { return "Yes (Modified OOTB)"; }
+	return "No (Pure OOTB)";
+}
+
+
+function getParentDocumentName(parentTable, parentSysId) {
+	if (!parentTable || !parentSysId) { return "Unknown Document References"; }
+	
+	var parentGR = new GlideRecord(parentTable);
+	if (parentGR.get(parentSysId)) {
+		if (parentTable == 'sys_hub_step_instance' && parentGR.isValidField('title')) {
+			return "Flow Step: " + parentGR.getValue('title');
+		}
+		if (parentTable == 'wf_activity' && parentGR.isValidField('name')) {
+			return "WF Activity: " + parentGR.getValue('name');
+		}
+		return parentGR.getDisplayValue() || (parentTable + " (" + parentSysId + ")");
+	}
+	return "Orphaned Reference (" + parentTable + " / " + parentSysId + ")";
+}
+
+
+function _initializeIncidentHost(){
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Multi-File CSDM Architecture Consolidation Dependency Audit";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7"; // Closed
+	incGR.close_code = "Solved (Permanently)";
+	incGR.close_notes = "Incident initialized upfront. Files generated and attached modularly containing cross-referenced combo match evaluations.";
+	var newIncID = incGR.insert();
+
+	var targetGR = new GlideRecord("incident");
+	targetGR.get(newIncID);
+	return targetGR;	
+}
+
+
+function runCsdmAudit(){
+	var incidentAttachmentHost = _initializeIncidentHost();
+	var totalFilesGenerated = 0;
+	var completedFileGroups = [];
+	
+	for (var i = 0; i < arrSearchTargets.length; i++) {
+		var target = arrSearchTargets[i];
+		var currentFileGroup = target.fileGroup;
+		
+		if (completedFileGroups.indexOf(currentFileGroup) !== -1) { continue; }
+		
+		var targetProfileResults = []; 
+		var deduplicationCacheMap = {}; // Key lookup dictionary to combine multiple matching conditions
+		
+		for (var subIdx = 0; subIdx < arrSearchTargets.length; subIdx++) {
+			var subTarget = arrSearchTargets[subIdx];
+			if (subTarget.fileGroup !== currentFileGroup) { continue; }
+			
+			for (var t = 0; t < arrCsdmTables.length; t++) {
+				var activeCsdmTable = arrCsdmTables[t];
+				var queryStr = setEncQuery(subTarget.baseQuery, activeCsdmTable);
+				
+				var gr = new GlideRecord(subTarget.table);
+				gr.addEncodedQuery(queryStr);
+				gr.query();
+				
+				while(gr.next()) {
+					var artifactName = '';
+					var documentTypeTable = subTarget.table;
+					var recordSysID = gr.getUniqueValue();
+
+					if (subTarget.nameField === "DYNAMIC_DOCUMENT_LOOKUP") {
+						var targetDocTable = gr.getValue('document');
+						var targetDocSysId = gr.getValue('document_key');
+						
+						artifactName = getParentDocumentName(targetDocTable, targetDocSysId);
+						documentTypeTable = targetDocTable; 
+					} else {
+						if (gr.isValidField(subTarget.nameField)) {
+							artifactName = gr.getValue(subTarget.nameField) || gr.getDisplayValue();
+						} else if (gr.getDisplayValue()) {
+							artifactName = gr.getDisplayValue();
+						} else {
+							artifactName = 'Unknown Name/SysID: ' + recordSysID;
+						}
+					}
+
+					// Composite unique tracking key to prevent duplicate file rows while appending variable combinations
+					var lookupCacheKey = activeCsdmTable + "_" + subTarget.table + "_" + recordSysID;
+					
+					if (deduplicationCacheMap[lookupCacheKey]) {
+						// Record already exists in this file group, verify if the new reason descriptor is already present
+						var currentReasons = deduplicationCacheMap[lookupCacheKey]["Match Reason"];
+						if (currentReasons.indexOf(subTarget.matchReason) === -1) {
+							// Append the secondary explanation condition to the existing object reference data point
+							deduplicationCacheMap[lookupCacheKey]["Match Reason"] = currentReasons + " | " + subTarget.matchReason;
+						}
+					} else {
+						// First time discovering this structural record context, populate standard row attributes
+						deduplicationCacheMap[lookupCacheKey] = {
+							"Targeted CSDM Table/Extension": activeCsdmTable,
+							"Artifact Name": artifactName,
+							"Metadata Source Table": subTarget.table, 
+							"Document Type Table": documentTypeTable, 
+							"Match Reason": subTarget.matchReason, // Initial reason assigned here
+							"Artifact Sys ID": recordSysID,
+							"Is Custom/Modified": isCustomerCustomized(gr),
+							"Created": gr.isValidField('sys_created_on') ? String(gr.getValue('sys_created_on')) : 'N/A',
+							"Created By": gr.isValidField('sys_created_by') ? String(gr.getValue('sys_created_by')) : 'N/A',
+							"Updated": gr.isValidField('sys_updated_on') ? String(gr.getValue('sys_updated_on')) : 'N/A',
+							"Updated By": gr.isValidField('sys_updated_by') ? String(gr.getValue('sys_updated_by')) : 'N/A'
+						};
+					}
+				}
+			}
+		}
+		
+		// Push mapped/consolidated records out into our clean flat results array payload
+		for (var activeKey in deduplicationCacheMap) {
+			if (deduplicationCacheMap.hasOwnProperty(activeKey)) {
+				targetProfileResults.push(deduplicationCacheMap[activeKey]);
+			}
+		}
+		
+		if (targetProfileResults.length > 0) {
+			var sanitizedFileName = "Audit_" + currentFileGroup;
+			createCSV(targetProfileResults, incidentAttachmentHost, sanitizedFileName);
+			totalFilesGenerated++;
+			completedFileGroups.push(currentFileGroup);
+			gs.print("Generated asset file: " + sanitizedFileName + ".csv (" + targetProfileResults.length + " distinct items tracking combinations)");
+		}
+	}
+	
+	gs.print("Execution Completed! Total final grouped files attached to " + incidentAttachmentHost.number + ": " + totalFilesGenerated);
+}
+
+
+function createCSV(flatResults, attachTargetGR, fileName){
+	var attachment = new GlideSysAttachment();
+	attachment.write(attachTargetGR, fileName + ".csv", "text/plain", singleLvlJSONtoCSV(flatResults));
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(fieldName => JSON.stringify(row[fieldName], replacer)).join(',');
+	});
+
+	csv.unshift(fields.join(',')); 
+	return csv.join('\r\n');
+}
+
+// Fire the consolidated traceability framework
+runCsdmAudit();
+```
+### Bulk Version - WIP
+```js 
+var arrTables = [];
+
+// define targetSearch/condition filter obj
+var arrSearchTargets = [
+	{ "name" : "BR Runs On", "table" : "sys_script", "baseQuery" : "collection=<searchTerm>"},
+	{ "name" : "BR Script Contains", "table" : "sys_script", "baseQuery" : "scriptCONTAINS<searchTerm>" },
+	{ "name" : "BR Script Conditions", "table" : "sys_script", "baseQuery" : "conditionLIKE<searchTerm>^ORfilter_conditionLIKE<searchTerm>" },
+
+	// Client Script - sys_script_client - Runs On/Script Contains
+	// Variable Definition - item_option_new - Reference (check tableHierarchy)
+	// Script Include - sys_script_include
+	// Reports - sys_report - Runs On/Table Reported On
+	// Dictionary Reference - sys_dictionary
+	// Dictionary Override Ref Qual - sys_dictionary_override
+	// Scheduled Jobs - sysauto_script
+	// Email Scripts - sys_script_email
+	// Database Views - sys_db_view
+	// Transform Maps - sys_transform_map, sys_transform_entry, sys_transform_script
+	// Integration Hub Roboust Transform Maps -- TBD
+	// Script Actions - sysevent_script_action
+	// Client Email Templates - sys_email_client_template
+	// ACL - sys_security_acl
+
+	{ "name" : "Workflow/Flow Scripts", "table" : "sys_variable_value", "baseQuery" : "" }, //TODO: update baes filter with wf_acitivty and sn_hub
+]
+
+
+function setEncQuery(baseQuery){
+	var encQuery = baseQuery;
+	//TODO: Add logic to ingest query terms
+	return encQuery;
+}
+
+
+function _createAttachTarget(){
+	// Initialize target incident for grabbing attachment.
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Attachment Grab";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7";
+	incGR.close_code = "Solved (Permanently)"
+	incGR.close_notes = "No action required, export only"
+	incGR.insert();
+
+	return incGR;	
+}
+
+// function to perform query
+function getResults(){
+
+}
+
+
+function createCSV(flatResults, attachTargetGR, fileName){
+
+	// Stream attachment data
+	var attachment = GlideSysAttachment();
+	attachment.write(attachTargetGR, fileName + ".csv", "text/plain", singleLvlJSONtoCSV(flatResults));
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(function(fieldName){
+			return JSON.stringify(row[fieldName], replacer);
+		}).join(',');
+	});
+
+	csv.unshift(fields.join(',')); // add header column
+
+	return csv.join('\r\n');
+}
+```
+
+### Bulk Version -- Don't use this
+```js 
+//var SpecTable = 'cmdb_ci_service';
+var tableList = [
+"cmdb_ci_service"
+]
+
+var arrResults = [];
+var gr = new GlideRecord('sys_script');
+// gr.addQuery('collection', SpecTable);
+gr.addEncodedQuery("collectionIN" + tableList.join(",") );
+gr.query();
+while(gr.next()){
+gs.print('Business Rule looking at table: ' + gr.name + ' ' + gr.sys_id);
+
+
+arrResults.push({
+	searchTable: 'sys_script',
+	searchNote: "Running on table",
+	targetTable: SpecTable + '',
+	sys_id: gr.sys_id + '',
+	name: gr.name + '',
+	created_by: gr.sys_created_by + '',
+	updated_by: gr.sys_updated_by + ''
+})
+}
+createCSV(arrResults, 'sys_script_RUNSON', );
+
+
+var arrResults = [];
+var gr2 = new GlideRecord('sys_script');
+gr2.addQuery('script', 'CONTAINS',SpecTable);
+gr2.query();
+while(gr2.next()){
+gs.print('Business Rule Running code on table: ' + gr2.name + ' ' + gr2.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script',
+	searchNote: "script contains table",
+	targetTable: SpecTable + '',
+	sys_id: gr2.sys_id + '',
+	name: gr2.name + '',
+	created_by: gr2.sys_created_by + '',
+	updated_by: gr2.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_contains', );
+
+
+var arrResults = [];
+var gr3 = new GlideRecord('sys_script_client');
+gr3.addQuery('script', 'CONTAINS', SpecTable);
+gr3.query();
+while(gr3.next()){
+gs.print('client script looking at table: ' + gr3.name + ' ' + gr3.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script_client',
+	searchNote: "script contains table",
+	targetTable: SpecTable + '',
+	sys_id: gr3.sys_id + '',
+	name: gr3.name + '',
+	created_by: gr3.sys_created_by + '',
+	updated_by: gr3.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_client_contains', );
+
+
+
+var arrResults = [];
+var gr4 = new GlideRecord('item_option_new');
+gr4.addQuery('type' , 8);
+gr4.addQuery('reference' , SpecTable);
+gr4.query();
+while(gr4.next()){
+gs.print('Ref: ' + gr4.name + ' ' + gr4.sys_id);
+
+arrResults.push({
+	searchTable: 'item_option_new',
+	searchNote: "variable references",
+	targetTable: SpecTable + '',
+	sys_id: gr4.sys_id + '',
+	Ref: gr4.name + '',
+	created_by: gr4.sys_created_by + '',
+	updated_by: gr4.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_item_option_new', );
+
+
+var arrResults = [];
+var gr5 = new GlideRecord('sys_script_include');
+gr5.addQuery('script', 'CONTAINS', SpecTable);
+gr5.query();
+while(gr5.next()){
+gs.print('script include: ' + gr5.name + ' ' + gr5.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_script_include',
+	searchNote: "script include contains",
+	targetTable: SpecTable + '',
+	sys_id: gr5.sys_id + '',
+	name: gr5.name + '',
+	created_by: gr5.sys_created_by + '',
+	updated_by: gr5.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_script_include', );
+
+
+var arrResults = [];
+var gr7 = new GlideRecord('sys_report');
+gr7.addQuery('table', SpecTable);
+gr7.query();
+while(gr7.next()){
+gs.print('Report: ' + gr7.title + ' ' + gr7.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_report',
+	searchNote: "report running against table",
+	targetTable: SpecTable + '',
+	sys_id: gr7.sys_id + '',
+	title: gr7.title + '',
+	created_by: gr7.sys_created_by + '',
+	updated_by: gr7.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_report', );
+
+
+var arrResults = [];
+var gr8 = new GlideRecord('sys_dictionary');
+gr8.addQuery('internal_type', 'reference');
+gr8.addQuery('reference', SpecTable);
+
+gr8.query();
+while(gr8.next()){
+gs.print('Field using table: ' + gr8.column_label + ' ' + gr8.sys_id);
+
+arrResults.push({
+	searchTable: 'sys_dictionary',
+	searchNote: "reference field on table",
+	sourceTable: gr8.name + '',
+	sys_id: gr8.sys_id + '',
+	element: gr8.element + '',
+	created_by: gr8.sys_created_by + '',
+	updated_by: gr8.sys_updated_by + ''
+})
+}
+createCSV(arrResults, SpecTable+'_sys_dictionary', );
+
+
+
+function createCSV(flatResults, fileName){
+
+	// Initialize target incident for grabbing attachment.
+	var incGR = new GlideRecord("incident");
+	incGR.initialize();
+	incGR.short_description = "Attachment Grab";
+	incGR.assigned_to = gs.getUserID();
+	incGR.state = "7";
+	incGR.close_notes = "Solved (Permanently)"
+	incGR.close_notes = "No action required, export only"
+	incGR.insert();
+
+	// Stream attachment data
+	var attachment = GlideSysAttachment();
+	attachment.write(incGR, fileName + ".csv", "text/plain", singleLvlJSONtoCSV(flatResults));
+}
+
+function singleLvlJSONtoCSV(jsonData){
+	var json = jsonData;
+	var fields = Object.keys(json[0]);
+	var replacer = function(key,value) { return value === null ? '' : value; } ;
+	var csv = json.map(function(row){
+		return fields.map(function(fieldName){
+			return JSON.stringify(row[fieldName], replacer);
+		}).join(',');
+	});
+
+	csv.unshift(fields.join(',')); // add header column
+
+	return csv.join('\r\n');
+}
+```
