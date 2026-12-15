@@ -1,0 +1,471 @@
+// ============================================================
+// CSDM Field Audit v3
+// Multiple root tables + descendants
+// Includes inherited fields and dictionary overrides
+// ============================================================
+
+// ============================================================
+// CONFIGURATION
+// ============================================================
+
+var reducePerformanceHit = true;
+// true  = skip populated record counts
+// false = count records where each field is populated
+
+var includeTableExtensions = false;
+//true - include all desendent 
+// false - audit only the tables explicitly defined.
+
+var includeInheritedFields = true;
+var includeDictionaryOverrides = true;
+
+var coreTables = [
+	"cmn_location"
+];
+
+var attachmentTable = "incident";
+var attachmentFileName = "CSDM_Field_Audit.csv";
+
+// ============================================================
+// CACHE AND RESULTS
+// ============================================================
+
+var tableList = [];
+var tableMap = {};
+var hierarchyCache = {};
+var dictionaryCache = {};
+var overrideCache = {};
+var arrResults = [];
+
+var stats = {
+    tables: 0,
+    fields: 0,
+    inheritedFields: 0,
+    directOverrides: 0,
+    effectiveOverrides: 0,
+    countFailures: 0
+};
+
+// ============================================================
+// HELPERS
+// ============================================================
+
+function value(gr, field) {
+    if (!gr || !gr.isValidField(field)) {
+        return '';
+    }
+
+    var v = gr.getValue(field);
+    return v === null || typeof v === 'undefined'
+        ? ''
+        : String(v);
+}
+
+function displayValue(gr, field) {
+    if (!gr || !gr.isValidField(field)) {
+        return '';
+    }
+
+    return gr.getDisplayValue(field) || '';
+}
+
+function isTrue(v) {
+    return v === '1' || v === 'true' || v === true;
+}
+
+function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getScope(gr) {
+    var scopeName = displayValue(gr, 'sys_scope');
+    var scopeValue = '';
+
+    if (gr.isValidField('sys_scope') &&
+        value(gr, 'sys_scope')) {
+
+        var scopeGR = gr.sys_scope.getRefRecord();
+
+        if (scopeGR && scopeGR.isValidRecord()) {
+            scopeValue = value(scopeGR, 'scope');
+        }
+    }
+
+    return {
+        name: scopeName,
+        scope: scopeValue
+    };
+}
+
+// ============================================================
+// DISCOVER ROOT TABLES AND EXTENSIONS
+// ============================================================
+
+function addTable(tableName) {
+
+    if (!tableName || hasOwn(tableMap, tableName)) {
+        return;
+    }
+
+    var gr = new GlideRecord(tableName);
+
+    if (!gr.isValid()) {
+        gs.warn('Invalid table skipped: ' + tableName);
+        return;
+    }
+
+    tableMap[tableName] = true;
+    tableList.push(tableName);
+}
+
+function getTableExtensions(tableName) {
+
+    var results = [];
+
+    try {
+        var utils = new TableUtils(tableName);
+        var extensions = j2js(utils.getTableExtensions());
+
+        for (var i = 0; i < extensions.length; i++) {
+            results.push(String(extensions[i]));
+        }
+
+    } catch (ex) {
+        gs.warn(
+            'Table extension lookup failed for ' +
+            tableName + ': ' + ex
+        );
+    }
+
+    return results;
+}
+
+for (var i = 0; i < coreTables.length; i++) {
+
+    var rootName = coreTables[i];
+
+    addTable(rootName);
+
+    var extensions = getTableExtensions(rootName);
+
+    for (var j = 0; j < extensions.length; j++) {
+        addTable(extensions[j]);
+    }
+}
+
+tableList.sort();
+
+gs.info(
+    'CSDM Field Audit: ' +
+    tableList.length + ' tables discovered.'
+);
+
+// ============================================================
+// TABLE HIERARCHY
+// Returns ordered ancestor list: root -> current table
+// ============================================================
+
+function getHierarchy(tableName) {
+
+    if (hasOwn(hierarchyCache, tableName)) {
+        return hierarchyCache[tableName];
+    }
+
+    var reversed = [];
+    var visited = {};
+    var currentName = tableName;
+
+    while (currentName && !visited[currentName]) {
+
+        visited[currentName] = true;
+        reversed.push(currentName);
+
+        var tableGR = new GlideRecord('sys_db_object');
+
+        if (!tableGR.get('name', currentName)) {
+            break;
+        }
+
+        var parentID = value(tableGR, 'super_class');
+
+        if (!parentID) {
+            break;
+        }
+
+        var parentGR = new GlideRecord('sys_db_object');
+
+        if (!parentGR.get(parentID)) {
+            break;
+        }
+
+        currentName = value(parentGR, 'name');
+    }
+
+    var hierarchy = reversed.reverse();
+
+    hierarchyCache[tableName] = hierarchy;
+
+    return hierarchy;
+}
+
+// ============================================================
+// DICTIONARY CACHE
+// Only loads fields defined directly on the given table.
+// Inherited fields are assembled later.
+// ============================================================
+
+function getDictionary(tableName) {
+
+    if (hasOwn(dictionaryCache, tableName)) {
+        return dictionaryCache[tableName];
+    }
+
+    var fields = {};
+
+    var dictGR = new GlideRecord('sys_dictionary');
+    dictGR.addQuery('name', tableName);
+    dictGR.addNotNullQuery('element');
+    dictGR.addQuery('element', '!=', '');
+    dictGR.query();
+
+    while (dictGR.next()) {
+
+        var fieldName = value(dictGR, 'element');
+        var internalType = value(dictGR, 'internal_type');
+
+        if (!fieldName || internalType === 'collection') {
+            continue;
+        }
+
+        var scope = getScope(dictGR);
+
+        fields[fieldName] = {
+            dictionarySysId: dictGR.getUniqueValue(),
+            definedOnTable: tableName,
+
+            application: scope.name,
+            app_scope: scope.scope,
+
+            name: fieldName,
+            label: value(dictGR, 'column_label'),
+            type: displayValue(dictGR, 'internal_type'),
+
+            referenceTable: value(dictGR, 'reference'),
+            refQualType: value(dictGR, 'use_reference_qualifier'),
+            refQual: value(dictGR, 'reference_qual'),
+            refQualCondition:
+                value(dictGR, 'reference_qual_condition'),
+            dynamicRefQual:
+                value(dictGR, 'dynamic_ref_qual'),
+
+            mandatory: value(dictGR, 'mandatory'),
+            readOnly: value(dictGR, 'read_only'),
+            defaultValue: value(dictGR, 'default_value'),
+            attributes: value(dictGR, 'attributes'),
+
+            created: value(dictGR, 'sys_created_on'),
+            createdBy: value(dictGR, 'sys_created_by'),
+            updated: value(dictGR, 'sys_updated_on'),
+            updatedBy: value(dictGR, 'sys_updated_by')
+        };
+    }
+
+    dictionaryCache[tableName] = fields;
+
+    return fields;
+}
+
+// ============================================================
+// DICTIONARY OVERRIDE CACHE
+// One query per table, not one query per field.
+// ============================================================
+
+function getOverrides(tableName) {
+
+    if (hasOwn(overrideCache, tableName)) {
+        return overrideCache[tableName];
+    }
+
+    var overrides = {};
+
+    if (!includeDictionaryOverrides) {
+        overrideCache[tableName] = overrides;
+        return overrides;
+    }
+
+    var ovGR = new GlideRecord('sys_dictionary_override');
+
+    if (!ovGR.isValid()) {
+        gs.warn('sys_dictionary_override not available.');
+        overrideCache[tableName] = overrides;
+        return overrides;
+    }
+
+    ovGR.addQuery('name', tableName);
+    ovGR.query();
+
+    // Actual sys_dictionary_override flag names
+    var overrideProperties = [
+        ['reference_qual_override', 'reference_qual'],
+        ['mandatory_override', 'mandatory'],
+        ['read_only_override', 'read_only'],
+        ['default_value_override', 'default_value'],
+        ['attributes_override', 'attributes'],
+        ['calculation_override', 'calculation'],
+        ['dependent_override', 'dependent'],
+        ['display_override', 'display']
+    ];
+
+    while (ovGR.next()) {
+
+        var fieldName = value(ovGR, 'element');
+        if (!fieldName) {
+            continue;
+        }
+
+        var details = {};
+        var flags = [];
+
+        for (var p = 0; p < overrideProperties.length; p++) {
+
+            var flag = overrideProperties[p][0];
+            var property = overrideProperties[p][1];
+
+            if (isTrue(value(ovGR, flag))) {
+                flags.push(property);
+                details[property] = value(ovGR, property);
+            }
+        }
+
+        var scope = getScope(ovGR);
+
+        var info = {
+            sysId: ovGR.getUniqueValue(),
+            table: tableName,
+            baseTable: value(ovGR, 'base_table'),
+            field: fieldName,
+            application: scope.name,
+            app_scope: scope.scope,
+            enabledProperties: flags,
+            details: details,
+            created: value(ovGR, 'sys_created_on'),
+            createdBy: value(ovGR, 'sys_created_by'),
+            updated: value(ovGR, 'sys_updated_on'),
+            updatedBy: value(ovGR, 'sys_updated_by')
+        };
+
+        if (!hasOwn(overrides, fieldName)) {
+            overrides[fieldName] = [];
+        }
+
+        overrides[fieldName].push(info);
+    }
+
+    overrideCache[tableName] = overrides;
+
+    return overrides;
+}
+
+// ============================================================
+// GET ALL FIELDS AVAILABLE ON A TABLE
+// ============================================================
+
+function getAvailableFields(hierarchy) {
+
+    var fields = {};
+
+    var startIndex = includeInheritedFields
+        ? 0
+        : hierarchy.length - 1;
+
+    for (var i = startIndex; i < hierarchy.length; i++) {
+
+        var sourceTable = hierarchy[i];
+        var definitions = getDictionary(sourceTable);
+
+        for (var fieldName in definitions) {
+
+            if (!hasOwn(definitions, fieldName)) {
+                continue;
+            }
+
+            // The definition closest to the table wins
+            fields[fieldName] = definitions[fieldName];
+        }
+    }
+
+    return fields;
+}
+
+// ============================================================
+// FIND APPLICABLE DICTIONARY OVERRIDES
+// Returns all records from ancestor to current table.
+// This preserves the full override chain.
+// ============================================================
+
+function getApplicableOverrides(hierarchy, fieldName) {
+
+    var applicable = [];
+    var direct = [];
+
+    for (var i = 0; i < hierarchy.length; i++) {
+
+        var tableName = hierarchy[i];
+        var tableOverrides = getOverrides(tableName);
+
+        if (!hasOwn(tableOverrides, fieldName)) {
+            continue;
+        }
+
+        var matches = tableOverrides[fieldName];
+
+        for (var j = 0; j < matches.length; j++) {
+
+            applicable.push(matches[j]);
+
+            if (i === hierarchy.length - 1) {
+                direct.push(matches[j]);
+            }
+        }
+    }
+
+    return {
+        direct: direct,
+        applicable: applicable,
+        nearest: applicable.length
+            ? applicable[applicable.length - 1]
+            : null
+    };
+}
+
+// ============================================================
+// POPULATED RECORD COUNT
+// ============================================================
+
+function countPopulated(tableName, fieldName) {
+
+    var result = '0';
+
+    try {
+
+        var checkGR = new GlideRecord(tableName);
+
+        if (!checkGR.isValid() ||
+            !checkGR.isValidField(fieldName)) {
+            return 'N/A';
+        }
+
+        var ga = new GlideAggregate(tableName);
+
+        ga.addNotNullQuery(fieldName);
+        ga.addQuery(fieldName, '!=', '');
+
+        ga.addAggregate('COUNT');
+        ga.query();
+
+        if (ga.next()) {
+            result = ga.getAggregate('COUNT') + '';
+        }
+
+    } catch (ex) {
+̴...
