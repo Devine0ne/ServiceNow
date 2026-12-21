@@ -1,5 +1,5 @@
 (function () {
-    // Optional: Add user_name values to filter, or leave empty to return all
+    // Optional: Uncomment and add user_name values to filter, or leave empty to return all
     var devUsers = [
         // 'admTony',
         // 'developer2',
@@ -43,7 +43,43 @@
     );
 
     // ---------------------------------------------------------
-    // 2. SCHEDULED JOBS (sysauto)
+    // 2. FLOW DESIGNER FLOWS & SUBFLOWS (sys_hub_flow)
+    // ---------------------------------------------------------
+    var grFlow = new GlideRecord('sys_hub_flow');
+    if (devUsers.length > 0) {
+        var qcFlow = grFlow.addQuery('sys_created_by', 'IN', userList);
+        qcFlow.addOrCondition('sys_updated_by', 'IN', userList);
+    }
+
+    grFlow.orderBy('name');
+    grFlow.orderByDesc('sys_updated_on');
+    grFlow.query();
+
+    var flowResults = [];
+    flowResults.push('Flow Name | Type | Status | Active | Scope | Created By | Created On | Updated By | Updated On');
+    flowResults.push('--- | --- | --- | --- | --- | --- | --- | --- | ---');
+
+    while (grFlow.next()) {
+        flowResults.push(
+            grFlow.getValue('name') + ' | ' +
+            grFlow.getDisplayValue('type') + ' | ' +
+            grFlow.getDisplayValue('status') + ' | ' +
+            grFlow.getDisplayValue('active') + ' | ' +
+            grFlow.getDisplayValue('sys_scope') + ' | ' +
+            grFlow.getValue('sys_created_by') + ' | ' +
+            grFlow.getValue('sys_created_on') + ' | ' +
+            grFlow.getValue('sys_updated_by') + ' | ' +
+            grFlow.getValue('sys_updated_on')
+        );
+    }
+
+    gs.info(
+        '=== TOTAL FLOWS & SUBFLOWS FOUND: ' + (flowResults.length - 2) + ' ===\n\n' +
+        flowResults.join('\n') + '\n'
+    );
+
+    // ---------------------------------------------------------
+    // 3. SCHEDULED JOBS (sysauto)
     // ---------------------------------------------------------
     var grJob = new GlideRecord('sysauto');
     if (devUsers.length > 0) {
