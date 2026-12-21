@@ -1,33 +1,18 @@
-(function() {
-    // Define target tables for HAM and Catalog Items
-    var targetTables = [
-        // Hardware Asset Management & related CMDB tables
-        'alm_asset',
-        'alm_hardware',
-        'cmdb_ci_hardware',
-        'cmdb_model',
-        'cmdb_hardware_product_model',
-        
-        // Catalog Items & related tables
-        'sc_cat_item',
-        'sc_cat_item_producer',
-        'sc_cat_item_guide',
-        'sc_cat_item_content',
-        'sc_cat_item_delivery_plan'
-    ];
-
-    // Add your user_name and the other developer's user_name here
+(function () {
+    // Add the user_name values of the developers you want to check
     var createdByUsers = [
-        'your.username',
-        'other.dev.username'
+        'admTony'
+        // , 'otherDeveloper'
     ];
 
+    // ---------------------------------------------------------
+    // 1. ALL CUSTOM FIELDS (sys_dictionary)
+    // ---------------------------------------------------------
     var grDict = new GlideRecord('sys_dictionary');
-    grDict.addQuery('name', 'IN', targetTables.join(','));
     grDict.addQuery('sys_created_by', 'IN', createdByUsers.join(','));
     grDict.addQuery('active', true);
 
-    // Filter for custom fields (u_ or scoped x_)
+    // Filter for custom fields (u_ for global, x_ for scoped)
     var qc = grDict.addQuery('element', 'STARTSWITH', 'u_');
     qc.addOrCondition('element', 'STARTSWITH', 'x_');
 
@@ -35,21 +20,77 @@
     grDict.orderBy('element');
     grDict.query();
 
-    var results = [];
-    results.push('Table | Field Name (element) | Label | Type | Max Length | Created By | Created On');
-    results.push('--- | --- | --- | --- | --- | --- | ---');
+    var fieldResults = [];
+    fieldResults.push('Table | Field Name (element) | Label | Type | Details (Ref Table / Max Size) | Created By | Created On');
+    fieldResults.push('--- | --- | --- | --- | --- | --- | ---');
 
     while (grDict.next()) {
-        var tableName = grDict.getValue('name');
-        var element = grDict.getValue('element');
-        var label = grDict.getValue('column_label');
-        var internalType = grDict.getValue('internal_type');
-        var maxLength = grDict.getValue('max_length');
-        var createdBy = grDict.getValue('sys_created_by');
-        var createdOn = grDict.getValue('sys_created_on');
+        var fieldType = grDict.getValue('internal_type');
+        var fieldDetails = 'N/A';
 
-        results.push(tableName + ' | ' + element + ' | ' + label + ' | ' + internalType + ' | ' + maxLength + ' | ' + createdBy + ' | ' + createdOn);
+        if (fieldType == 'reference') {
+            fieldDetails = 'Ref: ' + (grDict.getValue('reference') || 'None');
+        } else if (fieldType == 'string' || fieldType == 'string_full_utf8') {
+            fieldDetails = 'Max Size: ' + grDict.getValue('max_length');
+        }
+
+        fieldResults.push(
+            grDict.getValue('name') + ' | ' +
+            grDict.getValue('element') + ' | ' +
+            grDict.getValue('column_label') + ' | ' +
+            fieldType + ' | ' +
+            fieldDetails + ' | ' +
+            grDict.getValue('sys_created_by') + ' | ' +
+            grDict.getValue('sys_created_on')
+        );
     }
 
-    gs.info('Total custom fields found: ' + (results.length - 2) + '\n\n' + results.join('\n'));
+    gs.info(
+        '=== TOTAL CUSTOM FIELDS FOUND: ' + (fieldResults.length - 2) + ' ===\n\n' +
+        fieldResults.join('\n') + '\n'
+    );
+
+    // ---------------------------------------------------------
+    // 2. ALL CATALOG VARIABLES (item_option_new)
+    // ---------------------------------------------------------
+    var grVar = new GlideRecord('item_option_new');
+    grVar.addQuery('sys_created_by', 'IN', createdByUsers.join(','));
+    grVar.addQuery('active', true);
+    grVar.orderBy('cat_item');
+    grVar.orderBy('name');
+    grVar.query();
+
+    var varResults = [];
+    varResults.push('Catalog Item / Variable Set | Variable Name | Question Text | Type | Details (Ref Table / Max Size) | Created By | Created On');
+    varResults.push('--- | --- | --- | --- | --- | --- | ---');
+
+    while (grVar.next()) {
+        var parentName = grVar.cat_item.getDisplayValue() ||
+                         ('VarSet: ' + grVar.variable_set.getDisplayValue()) ||
+                         'None';
+
+        var varTypeCode = grVar.getValue('type'); // 8 = Reference, 6 = Single Line Text, 2 = Multi Line Text
+        var varDetails = 'N/A';
+
+        if (varTypeCode == '8') { // Reference
+            varDetails = 'Ref: ' + (grVar.getValue('reference') || 'None');
+        } else if (varTypeCode == '6' || varTypeCode == '2') { // Single/Multi Line Text
+            varDetails = 'Max Size: ' + (grVar.getValue('max_length') || 'Default');
+        }
+
+        varResults.push(
+            parentName + ' | ' +
+            grVar.getValue('name') + ' | ' +
+            grVar.getValue('question_text') + ' | ' +
+            grVar.getDisplayValue('type') + ' | ' +
+            varDetails + ' | ' +
+            grVar.getValue('sys_created_by') + ' | ' +
+            grVar.getValue('sys_created_on')
+        );
+    }
+
+    gs.info(
+        '=== TOTAL VARIABLES FOUND: ' + (varResults.length - 2) + ' ===\n\n' +
+        varResults.join('\n')
+    );
 })();
