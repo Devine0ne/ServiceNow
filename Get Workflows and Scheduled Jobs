@@ -1,9 +1,9 @@
 (function () {
-    // Add the user_name values of the 3 developers you want to check
+    // Optional: Add user_name values to filter, or leave empty to return all
     var devUsers = [
-        'admTony',
-        'developer2',
-        'developer3'
+        // 'admTony',
+        // 'developer2',
+        // 'developer3'
     ];
     var userList = devUsers.join(',');
 
@@ -11,8 +11,10 @@
     // 1. WORKFLOWS (wf_workflow_version)
     // ---------------------------------------------------------
     var grWf = new GlideRecord('wf_workflow_version');
-    var qcWf = grWf.addQuery('sys_created_by', 'IN', userList);
-    qcWf.addOrCondition('sys_updated_by', 'IN', userList);
+    if (devUsers.length > 0) {
+        var qcWf = grWf.addQuery('sys_created_by', 'IN', userList);
+        qcWf.addOrCondition('sys_updated_by', 'IN', userList);
+    }
 
     grWf.orderBy('name');
     grWf.orderByDesc('sys_updated_on');
@@ -44,8 +46,10 @@
     // 2. SCHEDULED JOBS (sysauto)
     // ---------------------------------------------------------
     var grJob = new GlideRecord('sysauto');
-    var qcJob = grJob.addQuery('sys_created_by', 'IN', userList);
-    qcJob.addOrCondition('sys_updated_by', 'IN', userList);
+    if (devUsers.length > 0) {
+        var qcJob = grJob.addQuery('sys_created_by', 'IN', userList);
+        qcJob.addOrCondition('sys_updated_by', 'IN', userList);
+    }
 
     grJob.orderBy('name');
     grJob.orderByDesc('sys_updated_on');
