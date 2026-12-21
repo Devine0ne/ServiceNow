@@ -1,0 +1,75 @@
+(function () {
+    // Add the user_name values of the 3 developers you want to check
+    var devUsers = [
+        'admTony',
+        'developer2',
+        'developer3'
+    ];
+    var userList = devUsers.join(',');
+
+    // ---------------------------------------------------------
+    // 1. WORKFLOWS (wf_workflow_version)
+    // ---------------------------------------------------------
+    var grWf = new GlideRecord('wf_workflow_version');
+    var qcWf = grWf.addQuery('sys_created_by', 'IN', userList);
+    qcWf.addOrCondition('sys_updated_by', 'IN', userList);
+
+    grWf.orderBy('name');
+    grWf.orderByDesc('sys_updated_on');
+    grWf.query();
+
+    var wfResults = [];
+    wfResults.push('Workflow Name | Table | Published | Active | Created By | Created On | Updated By | Updated On');
+    wfResults.push('--- | --- | --- | --- | --- | --- | --- | ---');
+
+    while (grWf.next()) {
+        wfResults.push(
+            grWf.getValue('name') + ' | ' +
+            grWf.getValue('table') + ' | ' +
+            grWf.getDisplayValue('published') + ' | ' +
+            grWf.getDisplayValue('active') + ' | ' +
+            grWf.getValue('sys_created_by') + ' | ' +
+            grWf.getValue('sys_created_on') + ' | ' +
+            grWf.getValue('sys_updated_by') + ' | ' +
+            grWf.getValue('sys_updated_on')
+        );
+    }
+
+    gs.info(
+        '=== TOTAL WORKFLOW VERSIONS FOUND: ' + (wfResults.length - 2) + ' ===\n\n' +
+        wfResults.join('\n') + '\n'
+    );
+
+    // ---------------------------------------------------------
+    // 2. SCHEDULED JOBS (sysauto)
+    // ---------------------------------------------------------
+    var grJob = new GlideRecord('sysauto');
+    var qcJob = grJob.addQuery('sys_created_by', 'IN', userList);
+    qcJob.addOrCondition('sys_updated_by', 'IN', userList);
+
+    grJob.orderBy('name');
+    grJob.orderByDesc('sys_updated_on');
+    grJob.query();
+
+    var jobResults = [];
+    jobResults.push('Job Name | Class / Type | Active | Run Type | Created By | Created On | Updated By | Updated On');
+    jobResults.push('--- | --- | --- | --- | --- | --- | --- | ---');
+
+    while (grJob.next()) {
+        jobResults.push(
+            grJob.getValue('name') + ' | ' +
+            grJob.getDisplayValue('sys_class_name') + ' | ' +
+            grJob.getDisplayValue('active') + ' | ' +
+            grJob.getDisplayValue('run_type') + ' | ' +
+            grJob.getValue('sys_created_by') + ' | ' +
+            grJob.getValue('sys_created_on') + ' | ' +
+            grJob.getValue('sys_updated_by') + ' | ' +
+            grJob.getValue('sys_updated_on')
+        );
+    }
+
+    gs.info(
+        '=== TOTAL SCHEDULED JOBS FOUND: ' + (jobResults.length - 2) + ' ===\n\n' +
+        jobResults.join('\n')
+    );
+})();
