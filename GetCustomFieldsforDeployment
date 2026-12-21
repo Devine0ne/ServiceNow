@@ -1,0 +1,55 @@
+(function() {
+    // Define target tables for HAM and Catalog Items
+    var targetTables = [
+        // Hardware Asset Management & related CMDB tables
+        'alm_asset',
+        'alm_hardware',
+        'cmdb_ci_hardware',
+        'cmdb_model',
+        'cmdb_hardware_product_model',
+        
+        // Catalog Items & related tables
+        'sc_cat_item',
+        'sc_cat_item_producer',
+        'sc_cat_item_guide',
+        'sc_cat_item_content',
+        'sc_cat_item_delivery_plan'
+    ];
+
+    // Add your user_name and the other developer's user_name here
+    var createdByUsers = [
+        'your.username',
+        'other.dev.username'
+    ];
+
+    var grDict = new GlideRecord('sys_dictionary');
+    grDict.addQuery('name', 'IN', targetTables.join(','));
+    grDict.addQuery('sys_created_by', 'IN', createdByUsers.join(','));
+    grDict.addQuery('active', true);
+
+    // Filter for custom fields (u_ or scoped x_)
+    var qc = grDict.addQuery('element', 'STARTSWITH', 'u_');
+    qc.addOrCondition('element', 'STARTSWITH', 'x_');
+
+    grDict.orderBy('name');
+    grDict.orderBy('element');
+    grDict.query();
+
+    var results = [];
+    results.push('Table | Field Name (element) | Label | Type | Max Length | Created By | Created On');
+    results.push('--- | --- | --- | --- | --- | --- | ---');
+
+    while (grDict.next()) {
+        var tableName = grDict.getValue('name');
+        var element = grDict.getValue('element');
+        var label = grDict.getValue('column_label');
+        var internalType = grDict.getValue('internal_type');
+        var maxLength = grDict.getValue('max_length');
+        var createdBy = grDict.getValue('sys_created_by');
+        var createdOn = grDict.getValue('sys_created_on');
+
+        results.push(tableName + ' | ' + element + ' | ' + label + ' | ' + internalType + ' | ' + maxLength + ' | ' + createdBy + ' | ' + createdOn);
+    }
+
+    gs.info('Total custom fields found: ' + (results.length - 2) + '\n\n' + results.join('\n'));
+})();
