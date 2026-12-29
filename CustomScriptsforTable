@@ -1,0 +1,722 @@
+/**
+ * Configuration
+ */
+var ROOT_TABLE = 'incident'; // Matches 'incident' and any tables extending it
+var APP_SCOPE_PREFIX = 'x_thffl';
+var INCLUDE_GLOBAL_CUSTOMIZATIONS = true; // Detect custom/modified global records via version history
+var INCLUDE_INACTIVE = true;
+var CREATE_INCIDENT = true; // Set false for a dry run (logs summary only)
+var ATTACHMENT_NAME = 'CustomIncidentArtifacts.csv';
+
+var TABLE_ARTIFACT_TYPES = [
+    {
+        label: 'Business Rule',
+        table: 'sys_script',
+        tableField: 'collection',
+        nameField: 'name',
+        detailFields: ['when', 'order', 'action_insert', 'action_update', 'action_delete', 'action_query'],
+        corpusFields: ['script', 'condition', 'filter_condition']
+    },
+    {
+        label: 'Client Script',
+        table: 'sys_script_client',
+        tableField: 'table',
+        nameField: 'name',
+        detailFields: ['type', 'ui_type'],
+        corpusFields: ['script']
+    },
+    {
+        label: 'Dictionary Override',
+        table: 'sys_dictionary_override',
+        tableField: 'name', // Child table name
+        nameField: 'element', // Overridden field name
+        detailFields: ['base_table', 'reference_qual_override'],
+        corpusFields: ['reference_qual_override']
+    },
+    {
+        label: 'Notification',
+        table: 'sysevent_email_action',
+        tableField: 'collection',
+        nameField: 'name',
+        detailFields: ['generation_type', 'event_name'],
+        corpusFields: ['condition', 'message_html', 'message_text']
+    },
+    {
+        label: 'UI Action',
+        table: 'sys_ui_action',
+        tableField: 'table',
+        nameField: 'name',
+        detailFields: ['action_name', 'client'],
+        corpusFields: ['script', 'condition']
+    },
+    {
+        label: 'UI Policy',
+        table: 'sys_ui_policy',
+        tableField: 'table',
+        nameField: 'short_description',
+        detailFields: ['on_load', 'order'],
+        corpusFields: ['conditions', 'script_true', 'script_false']
+    },
+    {
+        label: 'Data Policy',
+        table: 'sys_data_policy2',
+        tableField: 'model_table',
+        nameField: 'short_description',
+        detailFields: ['apply_import_set', 'inherit'],
+        corpusFields: ['conditions']
+    },
+    {
+        label: 'View Rule',
+        table: 'sysrule_view',
+        tableField: 'table',
+        nameField: 'name',
+        detailFields: ['view', 'advanced'],
+        corpusFields: ['condition', 'script']
+    }
+];
+
+var CSV_COLUMNS = [
+    'artifactType',
+    'customizationStatus',
+    'application',
+    'appScope',
+    'targetTable',
+    'name',
+    'active',
+    'details',
+    'sysId',
+    'updateName',
+    'createdBy',
+    'updatedBy',
+    'updatedOn'
+];
+
+var tablesToSearch = getTableHierarchy(ROOT_TABLE);
+var tableLookup = buildLookupMap(tablesToSearch);
+var results = [];
+var countsByType = {};
+var referenceCorpusParts = [];
+
+// 1. Collect table-bound artifacts and build a text corpus from ALL matching
+//    incident artifacts (including OOTB) to catch custom Script Includes they call.
+for (var t = 0; t < TABLE_ARTIFACT_TYPES.length; t++) {
+    var config = TABLE_ARTIFACT_TYPES[t];
+    var found = collectTableBoundArtifacts(config, tablesToSearch, referenceCorpusParts);
+    countsByType[config.label] = found.length;
+    appendItems(results, found);
+}
+
+// Include sys_dictionary reference qualifiers on incident tables in the corpus
+collectDictionaryRefQualText(tablesToSearch, referenceCorpusParts);
+
+// 2. Collect Script Includes related to the incident table
+var referenceCorpus = referenceCorpusParts.join('\n');
+var scriptIncludes = collectIncidentScriptIncludes(tablesToSearch, referenceCorpus);
+countsByType['Script Include'] = scriptIncludes.length;
+appendItems(results, scriptIncludes);
+
+// 3. Collect Flows triggered on the incident table
+var flows = collectIncidentFlows(tablesToSearch, tableLookup);
+countsByType['Flow'] = flows.length;
+appendItems(results, flows);
+
+gs.info(
+    'Custom ' + ROOT_TABLE + ' artifact scan complete. Total: ' +
+    results.length + ' | Breakdown: ' + JSON.stringify(countsByType)
+);
+
+if (results.length > 0 && CREATE_INCIDENT) {
+    var csv = convertJsonToCsv(results, CSV_COLUMNS);
+
+    if (csv) {
+        var incidentGr = createIncident(results.length);
+
+        if (incidentGr && incidentGr.isValidRecord()) {
+            var attachmentId = new GlideSysAttachment().write(
+                incidentGr,
+                ATTACHMENT_NAME,
+                'text/csv',
+                csv
+            );
+
+            if (attachmentId) {
+                gs.info(
+                    'Attached ' + ATTACHMENT_NAME + ' to ' +
+                    incidentGr.getValue('number') + ' (attachment sys_id: ' + attachmentId + ')'
+                );
+            } else {
+                gs.error('Failed to write attachment ' + ATTACHMENT_NAME + ' to ' + incidentGr.getValue('number'));
+            }
+        }
+    }
+}
+
+
+/**
+ * Collects custom/modified records for a table-bound artifact configuration,
+ * while capturing script/condition text from all records to detect Script Include usage.
+ */
+function collectTableBoundArtifacts(config, tablesToSearch, corpusParts) {
+    var items = [];
+    var gr = new GlideRecord(config.table);
+
+    if (!gr.isValid()) {
+        gs.warn('Skipping invalid/unavailable table: ' + config.table);
+        return items;
+    }
+
+    if (!gr.isValidField(config.tableField)) {
+        gs.warn('Skipping ' + config.table + ' (missing table field: ' + config.tableField + ')');
+        return items;
+    }
+
+    gr.addQuery(config.tableField, 'IN', tablesToSearch.join(','));
+
+    if (gr.isValidField(config.nameField)) {
+        gr.orderBy(config.nameField);
+    }
+
+    gr.query();
+
+    while (gr.next()) {
+        // Always capture text before filtering by customization/active,
+        // because an OOTB incident artifact can invoke a custom Script Include.
+        collectCorpusText(gr, config.corpusFields, corpusParts);
+
+        if (!INCLUDE_INACTIVE && gr.isValidField('active') && gr.getValue('active') !== '1') {
+            continue;
+        }
+
+        var appScope = gr.isValidField('sys_scope') ? String(gr.sys_scope.scope || '') : '';
+        if (!INCLUDE_GLOBAL_CUSTOMIZATIONS && APP_SCOPE_PREFIX && appScope.indexOf(APP_SCOPE_PREFIX) !== 0) {
+            continue;
+        }
+
+        var status = classifyCustomization(gr, appScope);
+        if (!status) {
+            continue;
+        }
+
+        items.push(buildResultRow(
+            config.label,
+            status,
+            gr,
+            appScope,
+            gr.getValue(config.tableField) || '',
+            gr.getValue(config.nameField) || gr.getDisplayValue() || '',
+            buildDetailsString(gr, config.detailFields)
+        ));
+    }
+
+    return items;
+}
+
+
+/**
+ * Collects custom/modified Script Includes that are referenced by incident artifacts
+ * or directly query one of the tables in tablesToSearch.
+ */
+function collectIncidentScriptIncludes(tablesToSearch, referenceCorpus) {
+    var items = [];
+    var gr = new GlideRecord('sys_script_include');
+
+    if (!gr.isValid()) {
+        gs.warn('Skipping invalid/unavailable table: sys_script_include');
+        return items;
+    }
+
+    if (!INCLUDE_INACTIVE && gr.isValidField('active')) {
+        gr.addQuery('active', true);
+    }
+
+    if (!INCLUDE_GLOBAL_CUSTOMIZATIONS && APP_SCOPE_PREFIX && gr.isValidField('sys_scope')) {
+        gr.addQuery('sys_scope.scope', 'STARTSWITH', APP_SCOPE_PREFIX);
+    }
+
+    gr.orderBy('name');
+    gr.query();
+
+    var escapedTables = [];
+    for (var i = 0; i < tablesToSearch.length; i++) {
+        escapedTables.push(escapeRegExp(tablesToSearch[i]));
+    }
+    var tableQueryRegex = new RegExp(
+        '(?:GlideRecord|GlideAggregate|GlideRecordSecure|GlideQuery)\\s*\\(\\s*[\'"](' +
+        escapedTables.join('|') + ')[\'"]',
+        'g'
+    );
+
+    while (gr.next()) {
+        var name = gr.getValue('name') || '';
+        var apiName = gr.getValue('api_name') || '';
+        var script = gr.getValue('script') || '';
+        var matchReasons = [];
+        var matchedTables = {};
+
+        // Signal 1: Script Include queries an incident table directly
+        if (script) {
+            tableQueryRegex.lastIndex = 0;
+            var match;
+            while ((match = tableQueryRegex.exec(script)) !== null) {
+                matchedTables[match[1]] = true;
+            }
+            if (hasKeys(matchedTables)) {
+                matchReasons.push('queries_table');
+            }
+        }
+
+        // Signal 2: Script Include name or api_name is referenced by an incident artifact
+        if (referenceCorpus && isScriptIncludeReferenced(name, apiName, referenceCorpus)) {
+            matchReasons.push('referenced_by_incident_artifact');
+        }
+
+        if (matchReasons.length === 0) {
+            continue;
+        }
+
+        var appScope = gr.isValidField('sys_scope') ? String(gr.sys_scope.scope || '') : '';
+        var status = classifyCustomization(gr, appScope);
+        if (!status) {
+            continue;
+        }
+
+        var details = buildDetailsString(gr, ['api_name', 'client_callable']);
+        var reasonText = 'matchReason=' + matchReasons.join(',');
+        details = details ? (details + '; ' + reasonText) : reasonText;
+
+        var targetTableValue = hasKeys(matchedTables) ? joinKeys(matchedTables, ',') : ROOT_TABLE;
+
+        items.push(buildResultRow(
+            'Script Include',
+            status,
+            gr,
+            appScope,
+            targetTableValue,
+            name,
+            details
+        ));
+    }
+
+    return items;
+}
+
+
+/**
+ * Collects custom/modified Flows triggered on any table in tablesToSearch.
+ * Primary source: sys_flow_record_trigger linked via sys_hub_flow.remote_trigger_id.
+ * Secondary source: sys_hub_trigger_instance (V1 / draft triggers) when available.
+ */
+function collectIncidentFlows(tablesToSearch, tableLookup) {
+    var items = [];
+    var seenFlowIds = {};
+    var triggerInfoByRemoteId = {};
+    var remoteTriggerIds = [];
+
+    // Primary: sys_flow_record_trigger (published/registered record triggers)
+    var recTriggerGr = new GlideRecord('sys_flow_record_trigger');
+    if (recTriggerGr.isValid() && recTriggerGr.isValidField('table')) {
+        recTriggerGr.addQuery('table', 'IN', tablesToSearch.join(','));
+        recTriggerGr.query();
+
+        while (recTriggerGr.next()) {
+            var triggerId = recTriggerGr.getUniqueValue();
+            if (!triggerId) {
+                continue;
+            }
+            triggerInfoByRemoteId[triggerId] = {
+                table: recTriggerGr.getValue('table') || '',
+                condition: recTriggerGr.isValidField('condition') ? (recTriggerGr.getValue('condition') || '') : '',
+                source: 'sys_flow_record_trigger'
+            };
+            remoteTriggerIds.push(triggerId);
+        }
+    }
+
+    if (remoteTriggerIds.length > 0) {
+        var flowGr = new GlideRecord('sys_hub_flow');
+        if (flowGr.isValid() && flowGr.isValidField('remote_trigger_id')) {
+            flowGr.addQuery('remote_trigger_id', 'IN', remoteTriggerIds.join(','));
+
+            if (!INCLUDE_INACTIVE && flowGr.isValidField('active')) {
+                flowGr.addQuery('active', true);
+            }
+
+            flowGr.orderBy('name');
+            flowGr.query();
+
+            while (flowGr.next()) {
+                var flowSysId = flowGr.getUniqueValue();
+                if (!flowSysId || seenFlowIds[flowSysId]) {
+                    continue;
+                }
+                seenFlowIds[flowSysId] = true;
+
+                var appScope = flowGr.isValidField('sys_scope') ? String(flowGr.sys_scope.scope || '') : '';
+                var status = classifyCustomization(flowGr, appScope);
+                if (!status) {
+                    continue;
+                }
+
+                var info = triggerInfoByRemoteId[flowGr.getValue('remote_trigger_id')] || {};
+                var details = buildDetailsString(flowGr, ['type', 'status', 'internal_name']);
+                var extra = 'triggerSource=' + (info.source || 'sys_flow_record_trigger');
+                if (info.condition) {
+                    extra += '; triggerCondition=' + info.condition;
+                }
+                details = details ? (details + '; ' + extra) : extra;
+
+                items.push(buildResultRow(
+                    'Flow',
+                    status,
+                    flowGr,
+                    appScope,
+                    info.table || ROOT_TABLE,
+                    flowGr.getValue('name') || flowGr.getDisplayValue() || '',
+                    details
+                ));
+            }
+        }
+    }
+
+    // Secondary: sys_hub_trigger_instance (catches V1 / draft flows not yet in sys_flow_record_trigger)
+    var hubTrigGr = new GlideRecord('sys_hub_trigger_instance');
+    if (hubTrigGr.isValid() && hubTrigGr.isValidField('trigger_inputs') && hubTrigGr.isValidField('flow')) {
+        var q = hubTrigGr.addQuery('trigger_inputs', 'CONTAINS', 'table=' + tablesToSearch[0]);
+        for (var i = 1; i < tablesToSearch.length; i++) {
+            q.addOrCondition('trigger_inputs', 'CONTAINS', 'table=' + tablesToSearch[i]);
+        }
+        hubTrigGr.query();
+
+        while (hubTrigGr.next()) {
+            var inputs = hubTrigGr.getValue('trigger_inputs') || '';
+            var tableMatch = /(?:^|\^)table=([^\^\s]+)/.exec(inputs);
+            if (!tableMatch || !tableLookup[tableMatch[1]]) {
+                continue;
+            }
+
+            var linkedFlowId = hubTrigGr.getValue('flow') || '';
+            if (!linkedFlowId || seenFlowIds[linkedFlowId]) {
+                continue;
+            }
+            seenFlowIds[linkedFlowId] = true;
+
+            var draftFlowGr = new GlideRecord('sys_hub_flow');
+            if (!draftFlowGr.get(linkedFlowId)) {
+                continue;
+            }
+
+            if (!INCLUDE_INACTIVE && draftFlowGr.isValidField('active') && draftFlowGr.getValue('active') !== '1') {
+                continue;
+            }
+
+            var draftScope = draftFlowGr.isValidField('sys_scope') ? String(draftFlowGr.sys_scope.scope || '') : '';
+            var draftStatus = classifyCustomization(draftFlowGr, draftScope);
+            if (!draftStatus) {
+                continue;
+            }
+
+            var draftDetails = buildDetailsString(draftFlowGr, ['type', 'status', 'internal_name']);
+            var draftExtra = 'triggerSource=sys_hub_trigger_instance';
+            draftDetails = draftDetails ? (draftDetails + '; ' + draftExtra) : draftExtra;
+
+            items.push(buildResultRow(
+                'Flow',
+                draftStatus,
+                draftFlowGr,
+                draftScope,
+                tableMatch[1],
+                draftFlowGr.getValue('name') || draftFlowGr.getDisplayValue() || '',
+                draftDetails
+            ));
+        }
+    }
+
+    return items;
+}
+
+
+/**
+ * Adds sys_dictionary reference qualifiers on tablesToSearch to the corpus
+ * so Script Includes invoked by field ref quals are detected.
+ */
+function collectDictionaryRefQualText(tablesToSearch, corpusParts) {
+    var dictGr = new GlideRecord('sys_dictionary');
+    if (!dictGr.isValid()) {
+        return;
+    }
+
+    dictGr.addQuery('name', 'IN', tablesToSearch.join(','));
+    dictGr.query();
+
+    while (dictGr.next()) {
+        collectCorpusText(dictGr, ['reference_qual'], corpusParts);
+    }
+}
+
+
+function isScriptIncludeReferenced(name, apiName, corpus) {
+    var candidates = [];
+    if (name && name.length >= 3) {
+        candidates.push(name);
+    }
+    if (apiName && apiName !== name && apiName.length >= 3) {
+        candidates.push(apiName);
+    }
+
+    for (var i = 0; i < candidates.length; i++) {
+        var escaped = escapeRegExp(candidates[i]);
+        // Match instantiation, static call, or GlideAjax call to minimize false positives
+        var pattern = new RegExp(
+            '(?:new\\s+(?:[A-Za-z0-9_]+\\.)?' + escaped + '\\b|' +
+            '\\b' + escaped + '\\s*\\.|' +
+            'GlideAjax\\s*\\(\\s*[\'"](?:[A-Za-z0-9_]+\\.)?' + escaped + '[\'"])'
+        );
+        if (pattern.test(corpus)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+
+function collectCorpusText(gr, fields, corpusParts) {
+    if (!fields || fields.length === 0) {
+        return;
+    }
+
+    for (var i = 0; i < fields.length; i++) {
+        var fieldName = fields[i];
+        if (!gr.isValidField(fieldName)) {
+            continue;
+        }
+        var value = gr.getValue(fieldName);
+        if (value) {
+            corpusParts.push(value);
+        }
+    }
+}
+
+
+function buildResultRow(artifactType, status, gr, appScope, targetTable, name, details) {
+    return {
+        artifactType: artifactType,
+        customizationStatus: status,
+        application: gr.isValidField('sys_scope') ? (gr.getDisplayValue('sys_scope') || '') : '',
+        appScope: appScope,
+        targetTable: targetTable,
+        name: name,
+        active: gr.isValidField('active') ? (gr.getValue('active') === '1') : '',
+        details: details,
+        sysId: gr.getUniqueValue() || '',
+        updateName: gr.isValidField('sys_update_name') ? (gr.getValue('sys_update_name') || '') : '',
+        createdBy: gr.getValue('sys_created_by') || '',
+        updatedBy: gr.getValue('sys_updated_by') || '',
+        updatedOn: gr.getValue('sys_updated_on') || ''
+    };
+}
+
+
+/**
+ * Returns a customization label, or '' if the record appears to be unmodified OOTB.
+ */
+function classifyCustomization(gr, appScope) {
+    if (APP_SCOPE_PREFIX && appScope.indexOf(APP_SCOPE_PREFIX) === 0) {
+        return 'Custom (Scoped)';
+    }
+
+    if (!INCLUDE_GLOBAL_CUSTOMIZATIONS || appScope !== 'global') {
+        return '';
+    }
+
+    var updateName = gr.isValidField('sys_update_name') ? (gr.getValue('sys_update_name') || '') : '';
+    if (!updateName) {
+        return '';
+    }
+
+    var hasUpgradeVersion = false;
+    var hasLocalVersion = false;
+
+    var versionGr = new GlideRecord('sys_update_version');
+    versionGr.addQuery('name', updateName);
+    versionGr.query();
+
+    while (versionGr.next()) {
+        var sourceTable = versionGr.getValue('source_table') || '';
+        var sourceDisplay = versionGr.getDisplayValue('source') || '';
+
+        if (
+            sourceTable === 'sys_upgrade_history' ||
+            sourceTable === 'sys_store_app' ||
+            sourceDisplay.indexOf('System Upgrade') === 0
+        ) {
+            hasUpgradeVersion = true;
+        } else {
+            hasLocalVersion = true;
+        }
+    }
+
+    var xmlGr = new GlideRecord('sys_update_xml');
+    xmlGr.addQuery('name', updateName);
+    xmlGr.setLimit(1);
+    xmlGr.query();
+    var hasCustomerUpdate = xmlGr.hasNext();
+
+    if (hasUpgradeVersion && (hasCustomerUpdate || hasLocalVersion)) {
+        return 'Modified OOTB';
+    }
+    if (!hasUpgradeVersion && (hasCustomerUpdate || hasLocalVersion)) {
+        return 'Custom (Global)';
+    }
+
+    return '';
+}
+
+
+function buildDetailsString(gr, fields) {
+    if (!fields || fields.length === 0) {
+        return '';
+    }
+
+    var parts = [];
+
+    for (var i = 0; i < fields.length; i++) {
+        var fieldName = fields[i];
+        if (!gr.isValidField(fieldName)) {
+            continue;
+        }
+
+        var value = gr.getDisplayValue(fieldName);
+        if (value !== null && typeof value !== 'undefined' && value !== '') {
+            parts.push(fieldName + '=' + value);
+        }
+    }
+
+    return parts.join('; ');
+}
+
+
+function getTableHierarchy(rootTableName) {
+    var tables = [rootTableName];
+    var hierarchyTables;
+
+    if (typeof TableUtils !== 'undefined') {
+        hierarchyTables = new TableUtils(rootTableName).getTableExtensions();
+    } else if (typeof GlideTableHierarchy !== 'undefined') {
+        hierarchyTables = new GlideTableHierarchy(rootTableName).getAllExtensions();
+    }
+
+    if (!hierarchyTables) {
+        return tables;
+    }
+
+    var extensionTables = new ArrayUtil().convertArray(hierarchyTables);
+
+    for (var i = 0; i < extensionTables.length; i++) {
+        var tableName = String(extensionTables[i]);
+        if (tables.indexOf(tableName) === -1) {
+            tables.push(tableName);
+        }
+    }
+
+    return tables;
+}
+
+
+function buildLookupMap(arr) {
+    var map = {};
+    for (var i = 0; i < arr.length; i++) {
+        map[arr[i]] = true;
+    }
+    return map;
+}
+
+
+function hasKeys(obj) {
+    for (var key in obj) {
+        if (obj.hasOwnProperty(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+function joinKeys(obj, delimiter) {
+    var keys = [];
+    for (var key in obj) {
+        if (obj.hasOwnProperty(key)) {
+            keys.push(key);
+        }
+    }
+    return keys.join(delimiter);
+}
+
+
+function appendItems(target, source) {
+    for (var i = 0; i < source.length; i++) {
+        target.push(source[i]);
+    }
+}
+
+
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+
+function convertJsonToCsv(jsonData, columns) {
+    if (!jsonData || jsonData.length === 0) {
+        return '';
+    }
+
+    var rows = [];
+    var header = [];
+
+    for (var i = 0; i < columns.length; i++) {
+        header.push(escapeCsvValue(columns[i]));
+    }
+    rows.push(header.join(','));
+
+    for (var rowIndex = 0; rowIndex < jsonData.length; rowIndex++) {
+        var row = [];
+        for (var colIndex = 0; colIndex < columns.length; colIndex++) {
+            row.push(escapeCsvValue(jsonData[rowIndex][columns[colIndex]]));
+        }
+        rows.push(row.join(','));
+    }
+
+    return rows.join('\r\n');
+}
+
+
+function escapeCsvValue(value) {
+    if (value === null || typeof value === 'undefined') {
+        value = '';
+    }
+
+    value = String(value);
+
+    return '"' + value.replace(/"/g, '""') + '"';
+}
+
+
+function createIncident(recordCount) {
+    var incidentGr = new GlideRecord('incident');
+
+    incidentGr.initialize();
+    incidentGr.setValue(
+        'short_description',
+        'Custom ' + ROOT_TABLE + ' artifact analysis attachment (' + recordCount + ' records)'
+    );
+    incidentGr.setValue('assigned_to', gs.getUserID());
+
+    var incidentSysId = incidentGr.insert();
+
+    if (!incidentSysId) {
+        gs.error('Unable to create incident for the custom artifact attachment.');
+        return null;
+    }
+
+    return incidentGr;
+}
